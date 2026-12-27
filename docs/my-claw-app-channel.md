@@ -505,7 +505,9 @@ provider request URLs.
   new-conversation picker chooses a workspace before the first message exists. On an existing
   conversation the switch applies from the next run onward. Answers with
   `session.workspace.set.result`, and the workspace key also rides on every entry of
-  `session.list.result`.
+  `session.list.result`. The server broadcasts the same result when the orchestrator's
+  `workspaces` tool switches a conversation, and a fresh `workspaces.list.result` when
+  `config.workspaces` is edited outside this channel, so open windows follow without a reload.
 - `model.list` answers with the model catalog and the configured default. Each model carries
   its provider key, so the app groups the catalog the same way the server counts it.
   `model.get` / `model.set` / `model.effort.set` answer with `model.result` carrying the state

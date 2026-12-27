@@ -1483,6 +1483,34 @@ export class MyClawAppAdapter implements ChannelAdapter {
   }
 
   /**
+   * The orchestrator (the workspaces tool) switched a conversation's workspace: the same frame
+   * the app's own menu broadcasts, so every open window moves the badge without a reload.
+   */
+  notifySessionWorkspace(sessionId: string, workspace: string | undefined): void {
+    const match = APP_THREAD_SESSION.exec(sessionId);
+    if (!match) return;
+    const owner = match[1]!;
+    const threadId = match[2]!;
+    this.broadcast(owner, { type: "session.workspace.set.result", threadId, workspace: workspace ?? "default" });
+  }
+
+  /**
+   * The workspace catalog changed outside this channel's own handlers (the agent's workspaces
+   * tool edits config.json): the fresh list goes to every open window so the pickers and the
+   * workspaces page follow without a reload, with the frame the settings handlers broadcast.
+   */
+  notifyWorkspaces(): void {
+    if (!this.workspacesCtrl) return;
+    try {
+      const frame: MyClawAppServerFrame = { type: "workspaces.list.result", workspaces: this.workspacesCtrl.list() };
+      for (const ws of this.sockets.all()) this.sendFrame(ws, frame);
+    } catch {
+      // The list is read from the live config; an unreadable config answers nothing, as the
+      // handlers refuse on their own.
+    }
+  }
+
+  /**
    * Delivered to every socket of the owner, like any other frame addressed to a conversation.
    * Transcripts arrive keyed by the file they came from; the id in the path is what the device
    * knows its bubbles by, so the mapping happens here rather than in the agent.

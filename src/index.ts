@@ -995,6 +995,16 @@ async function main() {
       myClawApp.notifyCompaction(sessionId, { id: entryId, summary, count, ...(archive ? { archive } : {}) });
     });
 
+    // The workspaces tool switches a conversation or edits config.workspaces from the
+    // orchestrator: the frames the app's own handlers send, so open windows follow without a
+    // reload (the drawer badge, the workspace pickers, the workspaces page).
+    hooks.on("session:workspace", ({ sessionId, workspace }) => {
+      myClawApp.notifySessionWorkspace(sessionId, workspace);
+    });
+    hooks.on("config:reloaded", ({ changed }) => {
+      if (changed.includes("workspaces")) myClawApp.notifyWorkspaces();
+    });
+
     // A send that lands while a run is active is parked in the run's mailbox and drained at the
     // next turn boundary (onTurnSwitch). The device marks the bubble "queued for the next turn";
     // `message:injected` (fired at the drain) lifts it via chat.send.acked.

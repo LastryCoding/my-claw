@@ -3704,6 +3704,29 @@ describe("MyClawAppAdapter owners", () => {
     }
   });
 
+  // The workspaces tool switches a conversation from the orchestrator: an open window follows
+  // the same frame the app's own menu broadcasts, without a reload.
+  test("a workspace switched outside the channel reaches every window of the owner", async () => {
+    const phone = await connectClient(adapter.port, "phone");
+    const browser = await connectClient(adapter.port, "browser");
+    try {
+      adapter.notifySessionWorkspace(`my-claw-app/thread/${OWNER}/t-1`, "sofa");
+      for (const window of [phone, browser]) {
+        const frame = await nextFrame(window);
+        assert.equal(frame["type"], "session.workspace.set.result");
+        assert.equal(frame["threadId"], "t-1");
+        assert.equal(frame["workspace"], "sofa");
+      }
+      // A session id of another platform is not this channel's to broadcast.
+      adapter.notifySessionWorkspace("cron/abc/123", "sofa");
+      await settle();
+      assert.equal(phone.frames.length, 0);
+    } finally {
+      phone.ws.close();
+      browser.ws.close();
+    }
+  });
+
   /**
    * The summary being written, live, and handed whole to a window that arrives mid-compaction.
    *
@@ -5956,6 +5979,24 @@ describe("command frames", () => {
     assert.equal(frame.workspaces.length, 2);
     assert.deepEqual(frame.workspaces.map((w) => w.key), ["default", "sofa"]);
     assert.equal(frame.workspaces[0]?.default, true);
+  });
+
+  test("a catalog edited outside the channel reaches the open windows", async () => {
+    adapter.onWorkspacesController({
+      list: () => [
+        { key: "default", path: "/w", default: true },
+        { key: "sofa", path: "/srv/sofa", default: false },
+      ],
+      add: async () => [],
+      remove: async () => [],
+      rename: async () => [],
+      setPath: async () => [],
+    });
+
+    adapter.notifyWorkspaces();
+    const frame = (await nextFrame(client)) as { type: string; workspaces: Array<{ key: string }> };
+    assert.equal(frame.type, "workspaces.list.result");
+    assert.deepEqual(frame.workspaces.map((w) => w.key), ["default", "sofa"]);
   });
 
   test("workspaces.add/remove/rename/path.set answer with the fresh listing", async () => {
