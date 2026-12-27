@@ -131,6 +131,39 @@ export async function imageToBase64(
   }
 }
 
+/** The ceiling of a displayed preview, in pixels: a phone screen's width, with room for a pane. */
+export const IMAGE_THUMB_MAX_DIMENSION = 1280;
+
+/**
+ * Writes a display-sized JPEG preview of a picture into `outPath`.
+ *
+ * `?thumb=1` used to be video-only, so every picture in a thread, the session files and the
+ * gallery was the original 3-8 MB camera file: five photos pulled 30 MB before anything settled.
+ * A transparent background is flattened onto white, because JPEG has no alpha and a sticker's
+ * corners would otherwise turn black.
+ */
+export async function extractImageThumbnail(
+  imagePath: string,
+  outPath: string,
+  max = IMAGE_THUMB_MAX_DIMENSION,
+): Promise<void> {
+  await execFileAsync(
+    "ffmpeg",
+    [
+      "-y",
+      "-i", imagePath,
+      "-filter_complex",
+      `[0:v]scale='min(${max},iw)':'min(${max},ih)':force_original_aspect_ratio=decrease,format=rgba,split[a][b];[a]drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill[bg];[bg][b]overlay=format=auto`,
+      "-frames:v", "1",
+      "-q:v", "4",
+      outPath,
+    ],
+    { timeout: 20_000 },
+  );
+  const info = await stat(outPath);
+  if (info.size === 0) throw new Error("Image thumbnail extraction produced no bytes");
+}
+
 function inferMimeType(path: string): string {
   const ext = extname(path).toLowerCase();
   switch (ext) {

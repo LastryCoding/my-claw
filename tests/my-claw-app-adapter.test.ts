@@ -1234,6 +1234,8 @@ describe("MyClawAppAdapter", () => {
     assert.equal(image.headers.get("accept-ranges"), "bytes");
     assert.equal(image.headers.get("x-content-type-options"), "nosniff");
     assert.equal(image.headers.get("content-length"), "9");
+    // A media id is an immutable copy: the browser and the phone keep it instead of refetching.
+    assert.equal(image.headers.get("cache-control"), "private, max-age=31536000, immutable");
 
     // A PDF renders in the web viewer's iframe: an attachment made the browser download it and
     // the reader drew an empty stage (a real Chromium, 2026-10-15).
@@ -1435,7 +1437,8 @@ describe("MyClawAppAdapter", () => {
     const second = await fetch(`http://127.0.0.1:${adapter.port}/media/${mediaId}?device=${DEVICE_ID}&token=${TOKEN}&thumb=1`);
     assert.deepEqual(new Uint8Array(await second.arrayBuffer()), new Uint8Array(firstBytes));
 
-    // Only videos get previews; a missing media and a non-video media answer 404 too.
+    // A missing id answers 404; a small picture has no preview to generate and falls through as
+    // itself (never a 404: the app draws every picture from ?thumb=1), and a document has none.
     const missingThumb = await fetch(`http://127.0.0.1:${adapter.port}/media/nope?device=${DEVICE_ID}&token=${TOKEN}&thumb=1`);
     assert.equal(missingThumb.status, 404);
 
@@ -1446,8 +1449,20 @@ describe("MyClawAppAdapter", () => {
     const imageThumb = await fetch(
       `http://127.0.0.1:${adapter.port}/media/${imageFrame.attachments[0]!.id}?device=${DEVICE_ID}&token=${TOKEN}&thumb=1`,
     );
-    assert.equal(imageThumb.status, 404);
+    assert.equal(imageThumb.status, 200);
+    assert.equal(imageThumb.headers.get("content-type"), "image/png");
+    assert.equal(await imageThumb.text(), "png-bytes");
     await unlink(imagePath).catch(() => {});
+
+    const docPath = join(tmpDir, `note-${Date.now()}.txt`);
+    await writeFile(docPath, "words");
+    await adapter.send(DEVICE_ID, { text: `MEDIA:${docPath} lu` });
+    const docFrame = (await nextFrame(client)) as { attachments: Array<{ id: string }> };
+    const docThumb = await fetch(
+      `http://127.0.0.1:${adapter.port}/media/${docFrame.attachments[0]!.id}?device=${DEVICE_ID}&token=${TOKEN}&thumb=1`,
+    );
+    assert.equal(docThumb.status, 404);
+    await unlink(docPath).catch(() => {});
 
     await unlink(videoPath).catch(() => {});
   });

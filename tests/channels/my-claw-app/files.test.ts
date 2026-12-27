@@ -76,3 +76,25 @@ describe("SessionFileStore.duplicatesAmong", () => {
     expect((await store.duplicatesAmong("neras", "t-dup-scope-a")).size).toBe(0);
   });
 });
+
+describe("SessionFileStore.readById", () => {
+  test("resolves an id across threads, and follows every write and delete", async () => {
+    const store = new SessionFileStore();
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const shot = await store.save("neras", "t-lookup-a", "shot.png", png);
+    const other = await store.save("neras", "t-lookup-b", "voice.mp3", bytes("voice"));
+
+    // The index is built from stored names alone; the hit is then probed for its real type.
+    expect((await store.readById("neras", shot.id))?.file.filename).toBe("shot.png");
+    expect((await store.readById("neras", shot.id))?.file.mimeType).toBe("image/png");
+    expect((await store.readById("neras", other.id))?.file.type).toBe("audio");
+
+    await store.remove("neras", "t-lookup-b", other.id);
+    expect(await store.readById("neras", other.id)).toBeNull();
+
+    // A write after the index was built is visible without waiting for any TTL.
+    const newest = await store.save("neras", "t-lookup-c", "new.txt", bytes("fresh"));
+    expect((await store.readById("neras", newest.id))?.file.filename).toBe("new.txt");
+    expect(await store.readById("neras", "no-such-id")).toBeNull();
+  });
+});

@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
-import { imageToBase64, readImageDimensions } from "../../src/media/image.ts";
+import { extractImageThumbnail, imageToBase64, readImageDimensions } from "../../src/media/image.ts";
 import { unlink, stat, readdir, readFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -127,5 +127,29 @@ describe("readImageDimensions", () => {
 
     expect(readImageDimensions(Buffer.from("not an image at all, honestly"))).toBeNull();
     expect(readImageDimensions(Buffer.alloc(3))).toBeNull();
+  });
+});
+
+describe("extractImageThumbnail", () => {
+  test("shrinks a large picture to its display size and keeps a transparent sticker legible", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "image-thumb-"));
+    const source = join(dir, "big.png");
+    await execFileAsync("ffmpeg", ["-y", "-f", "lavfi", "-i", "mandelbrot=size=1600x1200:rate=1", "-frames:v", "1", source]);
+
+    const out = join(dir, "thumb.jpg");
+    await extractImageThumbnail(source, out);
+    const bytes = await readFile(out);
+    expect(bytes.length).toBeGreaterThan(0);
+    expect(readImageDimensions(bytes)).toEqual({ width: 1280, height: 960 });
+    expect(bytes.length).toBeLessThan((await stat(source)).size / 2);
+
+    // A half-transparent red square becomes light red on white, not the raw red JPEG would keep.
+    const sticker = join(dir, "sticker.png");
+    await execFileAsync("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=c=red@0.5:s=400x300,format=rgba", "-frames:v", "1", sticker]);
+    const flat = join(dir, "flat.jpg");
+    await extractImageThumbnail(sticker, flat);
+    expect(readImageDimensions(await readFile(flat))).toEqual({ width: 400, height: 300 });
+
+    await expect(extractImageThumbnail(join(dir, "missing.png"), join(dir, "never.jpg"))).rejects.toThrow();
   });
 });

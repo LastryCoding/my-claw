@@ -139,6 +139,10 @@ the gap, and it adds no new technology.
     exotic image to PNG (ffmpeg), a document to its text, an archive to its entry list
     (`utils/archive.ts` reads a ZIP's own directory, `utils/office-text.ts` walks its XML parts).
   - A CSV opens as a table.
+  - A picture above 512 KB gets a display-sized JPEG preview (`?thumb=1`, cached like a video's
+    frame); bubbles, the carousel, the session files and the gallery's first frame draw it while
+    the original loads. Media responses are cacheable for a year (`immutable`), and an id is
+    resolved without walking the owner's thread listings.
 - **Left to do**: nothing this document promised. The HTML preview renders (2026-12-14), with the
   source one toggle away. What a future pass could add: a text selection in the PDF, an
   AudioViewer where a voice note is not one.

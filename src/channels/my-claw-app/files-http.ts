@@ -1,5 +1,7 @@
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, extname } from "node:path";
+import { randomUUID } from "node:crypto";
+import { extractImageThumbnail } from "../../media/image.ts";
 import { extractVideoThumbnail } from "../../media/video.ts";
 import { kindByName, mimeTypeForName, type FileKind } from "../../utils/file-kind.ts";
 import { listZipEntries } from "../../utils/archive.ts";
@@ -100,6 +102,7 @@ export async function serveMedia(d: MyClawAppFilesDeps, id: string, owner: strin
         "Content-Type": "text/plain; charset=utf-8",
         "X-Content-Type-Options": "nosniff",
         "Access-Control-Allow-Origin": "*",
+        "Cache-Control": MEDIA_CACHE_CONTROL,
       },
     });
   }
@@ -109,20 +112,32 @@ export async function serveMedia(d: MyClawAppFilesDeps, id: string, owner: strin
     if (entries.length === 0) return new Response("Not Found", { status: 404 });
     return Response.json(
       { entries: entries.slice(0, ARCHIVE_ENTRY_LIMIT).map((entry) => ({ name: entry.name, size: entry.size })) },
-      { headers: { "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff" } },
+      { headers: { "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff", "Cache-Control": MEDIA_CACHE_CONTROL } },
     );
   }
 
   if (thumb) {
-    if (!mimeType.startsWith("video/")) return new Response("Not Found", { status: 404 });
-    const generated = await thumbnailFor(d, owner ?? "", id, path);
-    if (!generated) {
-      await myClawAppLog("warn", "video thumbnail unavailable", { owner, id });
+    if (mimeType.startsWith("video/")) {
+      const generated = await thumbnailFor(d, owner ?? "", id, path);
+      if (!generated) {
+        await myClawAppLog("warn", "video thumbnail unavailable", { owner, id });
+        return new Response("Not Found", { status: 404 });
+      }
+      path = generated;
+      mimeType = "image/jpeg";
+      filename = undefined;
+    } else if (mimeType.startsWith("image/")) {
+      // A picture's preview is its own smaller JPEG; the original stays the viewer's copy. A
+      // picture too small or unreadable by ffmpeg falls through as the original instead of 404.
+      const preview = await imageThumbnailFor(d, owner ?? "", id, path);
+      if (preview) {
+        path = preview;
+        mimeType = "image/jpeg";
+        filename = undefined;
+      }
+    } else {
       return new Response("Not Found", { status: 404 });
     }
-    path = generated;
-    mimeType = "image/jpeg";
-    filename = undefined;
   }
 
   // A picture the phone cannot decode is drawn anyway: converted on the way out, never in the
@@ -136,6 +151,7 @@ export async function serveMedia(d: MyClawAppFilesDeps, id: string, owner: strin
           "X-Content-Type-Options": "nosniff",
           "Content-Disposition": filename ? `inline; filename="${filename.replace(/["\\]/g, "").replace(/\.[^.]+$/, ".png")}"` : "inline",
           "Access-Control-Allow-Origin": "*",
+          "Cache-Control": MEDIA_CACHE_CONTROL,
         },
       });
     }
@@ -145,6 +161,7 @@ export async function serveMedia(d: MyClawAppFilesDeps, id: string, owner: strin
     "Content-Type": mimeType,
     "X-Content-Type-Options": "nosniff",
     "Accept-Ranges": "bytes",
+    "Cache-Control": MEDIA_CACHE_CONTROL,
     // The PDF page is loaded by the app's WebView from a local asset, so its origin is `null` and
     // its own fetch of the document is cross-origin (docs/file-preview.md). The credential is the
     // token in the query either way, so opening the read to any origin grants nothing: without it
@@ -186,6 +203,15 @@ const ARCHIVE_ENTRY_LIMIT = 2000;
 
 /** The families the app shows rather than saves. Everything else is a download. */
 const RENDERED_INLINE = /^(image|audio|video|text)\/|^application\/pdf$/;
+
+/**
+ * An attachment id is a fresh copy per send: its bytes never change. The URL carries either the
+ * media ticket (minted in twelve-hour buckets, media-ticket.ts) or the browser's cookie, so a
+ * private one-year cache keyed on it is safe -- and stops the app and the browser re-fetching a
+ * 4-megabyte photo over the network every time its viewer opens. Without it a response has no
+ * explicit lifetime and caches are free to store heuristically or not at all.
+ */
+const MEDIA_CACHE_CONTROL = "private, max-age=31536000, immutable";
 
 /**
  * The fence on a page someone opens raw: no script, no network, whatever the reader is.
@@ -251,7 +277,30 @@ function parseRange(header: string | null, size: number): { start: number; end: 
 }
 
 export function thumbnailFor(d: MyClawAppFilesDeps, owner: string, id: string, videoPath: string): Promise<string | undefined> {
-  const target = thumbPathFor(owner, id);
+  return cachedThumbnail(d, thumbPathFor(owner, id), (draft) => extractVideoThumbnail(videoPath, draft));
+}
+
+/** A picture already smaller than this is its own preview: no conversion to pay for. */
+const IMAGE_THUMB_BYPASS_BYTES = 512 * 1024;
+
+/**
+ * `?thumb=1` for a picture: a display-sized JPEG generated once and cached under the same
+ * `.thumbs/<owner>/<id>.jpg` as a clip's preview frame. Undefined when the original is already
+ * small or ffmpeg cannot read it: the caller then serves the original, never a 404, because a
+ * picture always has something to show.
+ */
+export async function imageThumbnailFor(d: MyClawAppFilesDeps, owner: string, id: string, imagePath: string): Promise<string | undefined> {
+  const info = await stat(imagePath).catch(() => null);
+  if (!info || info.size <= IMAGE_THUMB_BYPASS_BYTES) return undefined;
+  return cachedThumbnail(d, thumbPathFor(owner, id), (draft) => extractImageThumbnail(imagePath, draft));
+}
+
+/**
+ * One generated preview per (owner, id): the cached file answers immediately, concurrent
+ * requests share one ffmpeg run, and the output lands aside then renames so a crash mid-encode
+ * can never leave a truncated file that later looks cached.
+ */
+function cachedThumbnail(d: MyClawAppFilesDeps, target: string, generate: (draft: string) => Promise<void>): Promise<string | undefined> {
   const inflight = d.thumbnails.get(target);
   if (inflight) return inflight;
   const pending = (async (): Promise<string | undefined> => {
@@ -261,11 +310,14 @@ export function thumbnailFor(d: MyClawAppFilesDeps, owner: string, id: string, v
     } catch {
       // not cached yet: generate
     }
+    const draft = `${target}.${randomUUID()}.tmp${extname(target) || ".jpg"}`;
     try {
       await mkdir(dirname(target), { recursive: true });
-      await extractVideoThumbnail(videoPath, target);
+      await generate(draft);
+      await rename(draft, target);
       return target;
     } catch {
+      await rm(draft, { force: true }).catch(() => {});
       return undefined;
     }
   })();

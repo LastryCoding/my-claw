@@ -993,13 +993,18 @@ Files are stored per conversation as `<id>__<filename>` under
 (archive/delete). The uploader's name is part of the entry so a listing stays a single
 readdir with nothing to keep in sync; entries written before that convention
 (`<id>.<ext>`) still list, under their id as name. `GET /media/<id>` serves them back
-for display/download, and `GET /media/<id>?thumb=1` serves a generated video preview
-frame. A page the app previews is fetched with `?view=render`: same bytes, a CSP that
+for display/download, and `GET /media/<id>?thumb=1` serves a generated preview: a
+display-sized (1280 px) JPEG for a picture, its first frame for a video. A preview is
+extracted with ffmpeg on first request and cached under
+`$MY_CLAW_DIR/files/my-claw-app/.thumbs/`; a picture already smaller than 512 KB answers
+as itself under the query instead of a 404, and a document answers 404. A page the app
+previews is fetched with `?view=render`: same bytes, a CSP that
 runs the page (scripts, CDN, the lot) and refuses `'self'` on every directive, so its
 code never reaches this origin -- a raw open without the view keeps the `default-src
-'none'` fence (docs/file-preview.md). A video preview frame is extracted with ffmpeg on
-first request and cached under
-`$MY_CLAW_DIR/files/my-claw-app/.thumbs/`; non-video media answers 404). The channel
+'none'` fence (docs/file-preview.md). Media reads carry
+`Cache-Control: private, max-age=31536000, immutable`: an id is a fresh copy per send and
+never changes, and the URL already carries the rotating media ticket (or the browser's
+cookie), so caching it costs nothing and stops every open refetching the bytes. The channel
 keeps no size cap: uploads stream straight to disk, and attachments the agent sends
 (`MEDIA:` refs and programmatic attachments) are copied into the same store, so they
 count toward the conversation's file size, are served like uploads, and die with the
