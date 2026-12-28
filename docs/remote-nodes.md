@@ -344,7 +344,9 @@ install time.
 
 The release carries the client beside the server tarball, so "aligned" has one answer: the version
 the server runs. On every connect the server compares the node's hello with its own version and,
-when they differ, offers the build (`node.update { version, target }`). The node fetches it through
+when they differ, offers the build (`node.update { version, target }`). Both sides may be stable
+(`X.Y.Z`) or nightly (`X.Y.Z-nightly.N`): the workflow builds the node binaries from the same
+`package.json` version. The node fetches it through
 the same relay that installed it (`/node/download` accepts a paired node's own token, so it needs
 no claim code), proves the staged binary prints the expected version before it replaces the
 running one, swaps it in and exits. systemd and launchd restart it on the new build; the Windows

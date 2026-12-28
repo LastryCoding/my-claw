@@ -9,6 +9,7 @@ import {
   nodeFactsOf,
   nodeState,
   nodeOnline,
+  nodeUpdateFrame,
   offerNodeUpdate,
   onNodePresence,
   resetNodeHub,
@@ -238,6 +239,16 @@ describe("the update offer", () => {
     const exotic = fakeSocket("node-1");
     await offerNodeUpdate(exotic.ws, "node-1", { ...FACTS, version: "0.0.1", os: "freebsd" });
     expect(exotic.sent).toEqual([]);
+  });
+
+  test("a nightly server version offers its build, and only a built version offers anything", () => {
+    const behind = { ...FACTS, version: "0.7.201" };
+    expect(nodeUpdateFrame("0.7.224-nightly.1657", behind)).toEqual({ version: "0.7.224-nightly.1657", target: "linux-x64" });
+    expect(nodeUpdateFrame("0.7.224-nightly.1657", { ...behind, version: "0.7.224-nightly.1657" })).toBeUndefined();
+    expect(nodeUpdateFrame("0.7.224", behind)).toEqual({ version: "0.7.224", target: "linux-x64" });
+    expect(nodeUpdateFrame("0.7.224-nightly.1657", { ...behind, version: "dev" })).toBeUndefined();
+    expect(nodeUpdateFrame("dev", behind)).toBeUndefined();
+    expect(nodeUpdateFrame("0.7.224-rc1", behind)).toBeUndefined();
   });
 
   test("a hello wires the offer, after the facts are stored", async () => {

@@ -2,6 +2,7 @@ import type { ServerWebSocket } from "bun";
 import { randomUUID } from "node:crypto";
 import type { ToolResult } from "../tools/types.ts";
 import { readAppVersion } from "../core/diagnostics.ts";
+import { NIGHTLY_VERSION } from "../core/release-source.ts";
 import { log } from "../utils/logger.ts";
 import { nodeRecord, setNodeFacts, touchNode } from "./store.ts";
 import { isNodeUploadPath, openFileTicket } from "./files.ts";
@@ -238,6 +239,23 @@ export function nodeState(nodeId: string): "online" | "offline" | "disabled" | "
   return live.has(nodeId) ? "online" : "offline";
 }
 
+/** A build the release workflow attaches a node client to: a stable X.Y.Z or a nightly X.Y.Z-nightly.N. */
+function isNodeReleaseVersion(version: string): boolean {
+  return /^\d+\.\d+\.\d+$/.test(version) || NIGHTLY_VERSION.test(version);
+}
+
+/**
+ * What a node behind this server is offered, or nothing when either version is not a built one,
+ * the two already match, or the machine has no published target.
+ */
+export function nodeUpdateFrame(serverVersion: string, facts: NodeFacts): { version: string; target: string } | undefined {
+  if (!isNodeReleaseVersion(serverVersion) || !isNodeReleaseVersion(facts.version)) return undefined;
+  if (facts.version === serverVersion) return undefined;
+  const target = nodeTargetFor(facts.os, facts.arch);
+  if (!target) return undefined;
+  return { version: serverVersion, target };
+}
+
 /**
  * Offers the server's build to a connected node right now, at the owner's request: the retry a
  * node that failed its download would otherwise wait half an hour for. `force` is what lifts the
@@ -249,7 +267,7 @@ export async function offerNodeUpdateNow(nodeId: string): Promise<{ ok: boolean;
   const facts = entry.facts;
   if (!facts) return { ok: false, error: "the node has not announced itself yet" };
   const serverVersion = await readAppVersion();
-  if (!/^\d+\.\d+\.\d+$/.test(serverVersion)) return { ok: false, error: "this server's version is unknown" };
+  if (!isNodeReleaseVersion(serverVersion)) return { ok: false, error: "this server's version is unknown" };
   if (facts.version === serverVersion) return { ok: false, error: `the node already runs ${serverVersion}` };
   const target = nodeTargetFor(facts.os, facts.arch);
   if (!target) return { ok: false, error: `no build is published for ${facts.os} ${facts.arch}` };
@@ -265,14 +283,10 @@ export async function offerNodeUpdateNow(nodeId: string): Promise<{ ok: boolean;
  * protocol number above is what actually refuses an incompatible client.
  */
 export async function offerNodeUpdate(ws: NodeWs, nodeId: string, facts: NodeFacts): Promise<void> {
-  const serverVersion = await readAppVersion();
-  if (!/^\d+\.\d+\.\d+$/.test(serverVersion)) return;
-  if (!/^\d+\.\d+\.\d+$/.test(facts.version)) return;
-  if (facts.version === serverVersion) return;
-  const target = nodeTargetFor(facts.os, facts.arch);
-  if (!target) return;
-  void log("info", "node update offered", { nodeId, from: facts.version, to: serverVersion, target });
-  send(ws, { type: "node.update", version: serverVersion, target });
+  const frame = nodeUpdateFrame(await readAppVersion(), facts);
+  if (!frame) return;
+  void log("info", "node update offered", { nodeId, from: facts.version, to: frame.version, target: frame.target });
+  send(ws, { type: "node.update", ...frame });
 }
 
 /** The manifest a connected node announced. Absent when it is not connected. */
