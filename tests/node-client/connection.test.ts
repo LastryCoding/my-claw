@@ -199,6 +199,67 @@ test("an abort while the socket is still connecting still ends the run", async (
   }
 });
 
+test("a server that stops answering is dropped and the client dials again", async () => {
+  const sockets: FakeSocket[] = [];
+  class FakeSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSING = 2;
+    static CLOSED = 3;
+    readyState = FakeSocket.CONNECTING;
+    sent: string[] = [];
+    closed: { code?: number; reason?: string } | null = null;
+    onopen: (() => void) | null = null;
+    onclose: ((event: { code: number; reason: string }) => void) | null = null;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor() {
+      sockets.push(this);
+    }
+    send(data: string): void {
+      this.sent.push(data);
+    }
+    close(code?: number, reason?: string): void {
+      if (this.readyState !== FakeSocket.OPEN) return;
+      this.closed = { code, reason };
+      this.readyState = FakeSocket.CLOSED;
+      this.onclose?.({ code: code ?? 1000, reason: reason ?? "" });
+    }
+    open(): void {
+      this.readyState = FakeSocket.OPEN;
+      this.onopen?.();
+    }
+  }
+
+  const original = globalThis.WebSocket;
+  globalThis.WebSocket = FakeSocket as never;
+  try {
+    const controller = new AbortController();
+    const logs: string[] = [];
+    const run = runNode({
+      config: { server: "ws://fake/node" },
+      token: "t",
+      log: (level, message) => logs.push(`${level}:${message}`),
+      signal: controller.signal,
+      backoff: { initialMs: 5, maxMs: 10 },
+      silenceMs: 40,
+    });
+    await until(() => sockets.length === 1);
+    sockets[0]!.open();
+    expect(sockets[0]!.sent[0]).toContain("node.hello");
+
+    // No ping ever arrives: the half-open socket is abandoned and a new one is dialled.
+    await until(() => sockets.length >= 2);
+    expect(sockets[0]!.closed).toEqual({ code: 1000, reason: "server silent" });
+    expect(logs).toContain("warn:the server went silent; reconnecting");
+
+    controller.abort();
+    await run;
+  } finally {
+    globalThis.WebSocket = original;
+  }
+});
+
 test("a node whose call outlives the socket is cancelled, and pairing refuses a bad code", async () => {
   const node = await paired(dir);
   const controller = new AbortController();

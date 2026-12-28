@@ -30,8 +30,10 @@ node is reached through a sub-agent of its own; the orchestrator never receives 
   (`myclaw node add`, later the app), claimed where the node is.
 - Revoking a node closes its socket at once and invalidates its token. It also drops the standing
   grants scoped to that machine: a grant names a machine, and it is gone.
-- The node reconnects with backoff. While it is offline its agent is listed as offline and a spawn
-  answers so, immediately.
+- The node reconnects with backoff. The server pings it every 30 s and the client treats three
+  missed pings as a dead socket: a server killed at the host (OOM, power cut) never sends a close
+  frame, so without that timer the node would wait on a half-open socket forever. While it is
+  offline its agent is listed as offline and a spawn answers so, immediately.
 
 ## Deployment modes
 

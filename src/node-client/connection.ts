@@ -42,9 +42,13 @@ export interface RunNodeOptions {
   /** Config dir, handed to the restarted process when an update lands on Windows. */
   dir?: string;
   backoff?: { initialMs: number; maxMs: number };
+  /** How long the server may stay silent before the socket is treated as dead. */
+  silenceMs?: number;
 }
 
 const DEFAULT_BACKOFF = { initialMs: 1_000, maxMs: 60_000 };
+/** The server pings every 30 s (hub keepalive); three missed pings mean a dead socket. */
+const DEFAULT_SILENCE_MS = 90_000;
 /** A session that lasted this long was healthy; the next failure starts the backoff over. */
 const HEALTHY_SESSION_MS = 60_000;
 
@@ -160,6 +164,7 @@ async function receiveFile(options: RunNodeOptions, path: string, url: string): 
 /** One connection, from open to close. Resolves when the socket closed; throws on revoke. */
 async function connectOnce(options: RunNodeOptions, mcp: NodeMcpHub): Promise<void> {
   const { log } = options;
+  const silenceMs = options.silenceMs ?? DEFAULT_SILENCE_MS;
   // `ca` is deliberately not passed: the stored CA is the one the *proxy* verifies this machine
   // with, not a trust anchor for the server's own certificate, which is a public one.
   const ws = new WebSocket(options.config.server, {
@@ -183,6 +188,12 @@ async function connectOnce(options: RunNodeOptions, mcp: NodeMcpHub): Promise<vo
     // be swallowed and the run would hang on a healthy socket nobody wants any more. The open
     // handler finishes what the abort asked for.
     let aborting = false;
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    let lastFrameAt = Date.now();
+    const stopWatchdog = (): void => {
+      if (watchdog !== undefined) clearTimeout(watchdog);
+      watchdog = undefined;
+    };
     const closeForAbort = (): void => {
       try {
         ws.close(1000, "shutting down");
@@ -198,6 +209,34 @@ async function connectOnce(options: RunNodeOptions, mcp: NodeMcpHub): Promise<vo
       }
       closeForAbort();
     };
+    // A server killed at the host (OOM, power cut) sends no close frame: TCP stays half-open and
+    // nothing here fires. The server pings every 30 s, so silence past the window is a dead socket.
+    const onSilence = (): void => {
+      const quiet = Date.now() - lastFrameAt;
+      if (quiet < silenceMs) {
+        watchdog = setTimeout(onSilence, silenceMs - quiet);
+        return;
+      }
+      stopWatchdog();
+      log("warn", "the server went silent; reconnecting", { silenceMs });
+      options.signal?.removeEventListener("abort", onAbort);
+      for (const controller of running.values()) controller.abort();
+      running.clear();
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onclose = null;
+      ws.onerror = null;
+      try {
+        ws.close(1000, "server silent");
+      } catch {
+        // Already gone.
+      }
+      resolve();
+    };
+    const armWatchdog = (): void => {
+      stopWatchdog();
+      watchdog = setTimeout(onSilence, silenceMs);
+    };
     options.signal?.addEventListener("abort", onAbort, { once: true });
     ws.onopen = () => {
       opened = true;
@@ -206,9 +245,13 @@ async function connectOnce(options: RunNodeOptions, mcp: NodeMcpHub): Promise<vo
         return;
       }
       send({ type: "node.hello", protocol: NODE_PROTOCOL, facts: factsNow(options.config, mcp) });
+      lastFrameAt = Date.now();
+      armWatchdog();
       log("info", "connected", { server: options.config.server, name: options.config.name });
     };
     ws.onmessage = (event) => {
+      lastFrameAt = Date.now();
+      armWatchdog();
       let frame: NodeServerFrame;
       try {
         frame = JSON.parse(String(event.data)) as NodeServerFrame;
@@ -297,6 +340,7 @@ async function connectOnce(options: RunNodeOptions, mcp: NodeMcpHub): Promise<vo
       }
     };
     ws.onclose = (event) => {
+      stopWatchdog();
       options.signal?.removeEventListener("abort", onAbort);
       for (const controller of running.values()) controller.abort();
       running.clear();

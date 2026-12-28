@@ -409,6 +409,10 @@ function startKeepalive(): void {
       if (now - entry.lastSeen > STALE_AFTER_MS) {
         failPending(entry, "the node stopped answering");
         live.delete(entry.nodeId);
+        // The socket's own close event lands after this delete and detachNodeSocket no-ops on a
+        // record that is gone, so without this line a silent drop leaves no trace in the journal.
+        void log("info", "node disconnected", { nodeId: entry.nodeId, reason: "stale" });
+        notifyPresence(entry.nodeId, false);
         try {
           entry.ws.close(4004, "stale");
         } catch {
