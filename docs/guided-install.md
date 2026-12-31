@@ -76,3 +76,17 @@ bash install.sh uninstall --yes
 ```
 
 This leaves images, data, certificates, tools, system packages and state for recovery. Never run a global Docker cleanup to remove a single installation.
+
+## Optional protection on a newly paired Android phone
+
+The recovery check uses a local text console with a login session registered by systemd-logind.
+Use the provider's virtual screen or serial console. A web terminal that connects through SSH
+cannot confirm independent recovery. If your provider offers only SSH, leave protection off.
+
+Only select this on an empty dedicated VPS with an independent, working provider console. The phone retains its first SSH connection briefly through pairing. It creates a new key and tests a **separate** login as `myclaw-admin`. The app shows a one-time console password and age backup identity. Save both outside the phone. Sign in as `myclaw-admin` through the console, run `sudo /usr/local/sbin/myclaw-guided` and wait for recovery verification before confirming. The password grants administrator access at the console. Keep both secrets out of the assistant.
+
+The trial turns off root and password SSH, enables an nftables input filter allowing SSH on the chosen port, HTTP, HTTPS, loopback and network essentials, and checks SSH again from a new connection. Existing authorized keys of other users remain valid. This filter does not restrict outbound traffic or Docker forwarding. A systemd timer schedules recovery ten minutes after enrollment if the phone fails to confirm. It removes the managed configuration, not packages or an existing installation. Check access independently after a failure. Never depend on this timer as the sole recovery mechanism.
+
+The maintenance key has a forced command with a fixed set of operations. It cannot retrieve the console password or decrypt backups. Confirmation enables unattended distribution upgrades and a daily encrypted cold backup at 03:15 UTC. The last seven managed archives stay in `/var/backups/myclaw-guided`. Copy backups off the VPS and test restores with the saved identity. Protecting the host does not install new versions of MyClaw.
+
+To recover after losing the phone, sign in at the provider console, use `sudo -i`, revoke the phone key in `/home/myclaw-admin/.ssh/authorized_keys` and revoke the device in MyClaw. For another phone use a paired device or the console's normal device invitation command. Review any local changes before removing protection. Keep an independent administrator login working throughout. Disable `myclaw-backup.timer` before uninstalling the server. Keep the backup archives and identity. To return to a clean machine, restore to a fresh VPS, verify access and release the old VPS with the provider.

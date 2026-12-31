@@ -23,7 +23,7 @@ const sources = [
 ];
 
 const tools = [
-  'check.sh', 'receive.sh', 'run.sh', 'images.sh', 'install.sh', 'install.py', 'stack.py', 'transfer.py',
+  'check.sh', 'receive.sh', 'run.sh', 'images.sh', 'install.sh', 'install.py', 'stack.py', 'transfer.py', 'manage.py',
   'https.sh', 'https/renew.sh', 'https/proxy.sh', 'https/nginx.conf',
 ];
 
