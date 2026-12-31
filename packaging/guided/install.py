@@ -187,12 +187,18 @@ def main():
             healthy(root, s, False)
             print("Already running. No change.")
         return
+    if action == "restart":
+        require(s and s["phase"] == "ready", "MyClaw is not installed.")
+        if running.keys() == SERVICES.keys() and all(running.values()):
+            compose(root, "restart", "--timeout", "20")
+            healthy(root, s, True)
+        else:
+            # An interrupted cold backup leaves the services stopped on purpose (compose stop);
+            # the phone's restart is the way back, so a partial shutdown must not refuse it.
+            activate(root, s)
+        return
     require(s and s["phase"] == "ready" and running.keys() == SERVICES.keys() and all(running.values()),
             "MyClaw is not running.")
-    if action == "restart":
-        compose(root, "restart", "--timeout", "20")
-        healthy(root, s, True)
-        return
     healthy(root, s, False)
     if action in ("backup", "update"):
         save_or_update(args, s)

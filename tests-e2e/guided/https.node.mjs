@@ -31,7 +31,7 @@ curl() {
   esac
   case "$*" in
     */health) echo 401 ;;
-    */pair) echo 200 ;;
+    */pair) if [[ $scenario == nopairing ]]; then echo 404; else echo 200; fi ;;
     */) echo 404 ;;
     *) return 1 ;;
   esac
@@ -45,8 +45,8 @@ docker() {
       case "$scenario $*" in
         proxy_only*myclaw-easy-https*) echo "$PROXY" ;;
         interrupted*myclaw-easy-challenge*) echo "$CHALLENGE" ;;
-        installed*myclaw-easy-https*|foreign*myclaw-easy-https*) echo "$PROXY" ;;
-        installed*myclaw-easy-acme*|foreign*myclaw-easy-acme*) echo "$ACME" ;;
+        installed*myclaw-easy-https*|nopairing*myclaw-easy-https*|foreign*myclaw-easy-https*) echo "$PROXY" ;;
+        installed*myclaw-easy-acme*|nopairing*myclaw-easy-acme*|foreign*myclaw-easy-acme*) echo "$ACME" ;;
       esac ;;
     'ps --no-trunc -q '*) [[ "$*" == *"label=fr.myclaw.easy.owner=$OWNER"* ]] && echo "$ENGINE" ;;
     'ps --format '*) if [[ $scenario == published ]]; then echo '0.0.0.0:80->8080/tcp'; fi ;;
@@ -164,6 +164,14 @@ test('a failed issuance or TLS probe rolls back only newly created containers', 
   const invalid = run('apply', {scenario:'bad_tls', ok:false});
   assert.deepEqual(invalid.calls.match(/docker rm .*/g), ['docker rm -f ' + ids.challenge, 'docker rm -f ' + ids.proxy]);
   assert.match(read('identity'), /easy-tls-v1/);
+});
+
+test('pairing switched off still reads as a healthy engine', t => {
+  const {run} = fixture(t);
+  run('apply');
+  const {calls} = run('status', {scenario:'nopairing'});
+  assert.doesNotMatch(calls, /\/pair/);
+  assert.match(calls, /curl .*--connect-to demo\.myclaw\.fr:443:127\.0\.0\.1:443 https:\/\/demo\.myclaw\.fr\/health/);
 });
 
 test('idempotence, manual renewal and scoped removal keep the certificate directory', t => {

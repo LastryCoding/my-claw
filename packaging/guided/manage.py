@@ -365,6 +365,13 @@ def locked():
         yield
 
 
+def rollback_on_failure(name, phase):
+    """A failed secure or confirm touches nothing before the trial. Tearing the enrollment
+    down then would delete the recovery account the owner is still using; the pending timer
+    cleans those refusals up at its deadline."""
+    return name in ("secure", "confirm") and phase == "trial"
+
+
 def main(args):
     os.umask(0o077)
     require(os.geteuid() == 0 and Path(__file__).resolve().parent == TOOLS.resolve(strict=True))
@@ -380,7 +387,7 @@ def main(args):
         try:
             return action(args[0], info)
         except BaseException:
-            if args[0] in ("secure", "confirm") and info["phase"] != "active":
+            if rollback_on_failure(args[0], info["phase"]):
                 rollback(info)
             raise
 

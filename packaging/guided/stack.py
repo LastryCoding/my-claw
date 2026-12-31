@@ -304,11 +304,13 @@ def healthy(root, s, wait):
     deadline = time.monotonic() + (90 if wait else 0)
     while True:
         try:
-            for path, code in (("/health", 401), ("/pair", 200)):
+            # /pair answers 404 when pairing is switched off (docs/web-pairing.md): the guide
+            # must not read that as a dead engine.
+            for path, codes in (("/health", {401}), ("/pair", {200, 404})):
                 conn = http.client.HTTPConnection("127.0.0.1", s["port"], timeout=3)
                 try:
                     conn.request("GET", path)
-                    require(conn.getresponse().status == code, "Unexpected HTTP response.")
+                    require(conn.getresponse().status in codes, "Unexpected HTTP response.")
                 finally:
                     conn.close()
             compose(root, "exec", "-T", "my-claw", "sh", "-ec",

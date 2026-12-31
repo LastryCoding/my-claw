@@ -128,6 +128,14 @@ class Management(unittest.TestCase):
                     self.act("secure")
                 self.assertEqual(self.info["phase"], "tested")
 
+    def test_refusal_before_trial_keeps_the_enrollment(self):
+        self.assertTrue(m.rollback_on_failure("secure", "trial"))
+        self.assertTrue(m.rollback_on_failure("confirm", "trial"))
+        cases = (("secure", "pending"), ("secure", "tested"), ("secure", "recovered"),
+                 ("confirm", "recovered"), ("confirm", "active"), ("status", "trial"))
+        for name, phase in cases:
+            self.assertFalse(m.rollback_on_failure(name, phase), (name, phase))
+
     def trial(self):
         self.act("probe")
         self.console()

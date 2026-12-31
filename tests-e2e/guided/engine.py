@@ -127,6 +127,10 @@ class Engine(unittest.TestCase):
                 for container in self.containers.values():
                     container["State"]["Running"] = command == "start"
                 return ""
+            if command == "restart":
+                for container in self.containers.values():
+                    container["State"]["Running"] = True
+                return ""
             if command == "down":
                 self.assertFalse({"--volumes", "-v", "--remove-orphans"}.intersection(args))
                 self.containers.clear()
@@ -271,6 +275,18 @@ class Engine(unittest.TestCase):
         self.archive.write_bytes(b"ciphertext")
         self.command("backup", "--yes", "--archive", self.archive, error="new backup")
         self.command("restore", "--yes", "--archive", self.archive, error="fresh")
+
+    def test_restart_starts_services_left_stopped_by_an_interrupted_backup(self):
+        self.command("apply", *INIT)
+        # Killed mid-backup (timeout, SIGKILL, power cut): save_or_update never reached its
+        # restart and compose stop left both services stopped on purpose.
+        for container in self.containers.values():
+            container["State"]["Running"] = False
+        self.command("status", error="not running")
+        self.command("restart", "--yes")
+        self.assertTrue(all(c["State"]["Running"] for c in self.containers.values()))
+        self.command("restart", "--yes")
+        self.assertTrue(all(c["State"]["Running"] for c in self.containers.values()))
 
     def test_interrupted_removal_restarts_previous_version(self):
         self.command("apply", *INIT)

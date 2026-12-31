@@ -107,8 +107,7 @@ wait_for() {
   return 1
 }
 check_tls() {
-  probe "https://$host" /pair 200 --connect-to "$host:443:127.0.0.1:443" &&
-    probe "https://$host" /health 401 --connect-to "$host:443:127.0.0.1:443"
+  probe "https://$host" /health 401 --connect-to "$host:443:127.0.0.1:443"
 }
 require_engine() {
   [[ "$(realpath -m "$root")" == "$root" && -f "$root/manifest" && ! -L "$root/manifest" ]] || die 'Missing engine installation.'
@@ -129,7 +128,7 @@ if (m["schema"], m["host"], m["port"], m["phase"]) == (1, sys.argv[2], int(sys.a
   [[ "$engine" =~ ^[a-f0-9]{64}$ ]] || die 'One running engine required.'
   bindings=$(local_docker port "$engine" 8080/tcp)
   [[ "$bindings" == "127.0.0.1:$port" ]] || die 'Engine must bind to loopback only.'
-  probe "http://127.0.0.1:$port" /pair 200 && probe "http://127.0.0.1:$port" /health 401 || die 'Unexpected engine health response.'
+  probe "http://127.0.0.1:$port" /health 401 || die 'Unexpected engine health response.'
 }
 
 # Resolve all reserved names before any mutation. Destructive operations use
