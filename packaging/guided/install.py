@@ -36,7 +36,7 @@ def options():
     parser = argparse.ArgumentParser(prog="bash install.sh", allow_abbrev=False,
         description="Manage one personal MyClaw installation. Manage HTTPS with https.sh.")
     parser.add_argument("action", choices=["inspect", "plan", "apply", "status", "pair", "uninstall",
-                                           "backup", "restore", "update"])
+                                           "backup", "restore", "update", "restart"])
     parser.add_argument("--root", type=Path, default=Path("/opt/myclaw-easy"), help="absolute private state directory")
     parser.add_argument("--host", type=str.lower, help="DNS name or IPv4, no protocol, port or path")
     parser.add_argument("--port", type=int, help="local engine HTTP port, default 18080")
@@ -189,6 +189,10 @@ def main():
         return
     require(s and s["phase"] == "ready" and running.keys() == SERVICES.keys() and all(running.values()),
             "MyClaw is not running.")
+    if action == "restart":
+        compose(root, "restart", "--timeout", "20")
+        healthy(root, s, True)
+        return
     healthy(root, s, False)
     if action in ("backup", "update"):
         save_or_update(args, s)

@@ -25,7 +25,7 @@ test('same CLI and mobile bytes, fixed metadata and only reviewed source files',
   assert.ok(pack().equals(data));
   const file = name => exec('tar', ['-xzOf', '-', name], data);
   const items = exec('tar', ['-tzf', '-'], data).toString().trim().split(/\r?\n/);
-  const scripts = ['install.sh', 'install.py', 'stack.py', 'transfer.py', 'https.sh', 'https/proxy.sh',
+  const scripts = ['install.sh', 'install.py', 'stack.py', 'transfer.py', 'manage.py', 'https.sh', 'https/proxy.sh',
     'https/nginx.conf', 'https/renew.sh', 'check.sh', 'receive.sh', 'run.sh', 'images.sh'];
   for (const name of scripts) {
     const committed = exec('git', ['show', 'HEAD:packaging/guided/' + name]);
@@ -94,6 +94,7 @@ test('rejects invalid addresses and missing consent before any remote work', () 
 test('Docker inventory, transfers, interrupted upgrades and rollback with no live daemon', () => {
   try {
     exec(python, ['-I', '-B', '-X', 'utf8', 'tests-e2e/guided/engine.py']);
+    exec(python, ['-I', '-B', '-X', 'utf8', 'tests-e2e/guided/management.py']);
   } catch (error) {
     assert.fail(error.stderr?.toString() || error.message);
   }
