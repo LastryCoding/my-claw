@@ -26,17 +26,23 @@ test('same CLI and mobile bytes, fixed metadata and only reviewed source files',
   const file = name => exec('tar', ['-xzOf', '-', name], data);
   const items = exec('tar', ['-tzf', '-'], data).toString().trim().split(/\r?\n/);
   const scripts = ['install.sh', 'install.py', 'stack.py', 'transfer.py', 'manage.py', 'https.sh', 'https/proxy.sh',
-    'https/nginx.conf', 'https/renew.sh', 'check.sh', 'receive.sh', 'run.sh', 'images.sh'];
+    'https/nginx.conf', 'https/renew.sh', 'check.sh', 'receive.sh', 'run.sh', 'images.sh',
+    'native/receive.sh', 'native/https.sh', 'native/run.sh'];
   for (const name of scripts) {
     const committed = exec('git', ['show', 'HEAD:packaging/guided/' + name]);
     assert.ok(file(name).equals(committed), name);
     assert.equal(committed.toString(), read(name));
   }
   for (const name of items) {
-    assert.match(name, /^(?:https\/)?[a-zA-Z0-9][a-zA-Z0-9.-]{0,80}$/);
+    assert.match(name, /^(?:(?:https|native)\/)?[a-zA-Z0-9][a-zA-Z0-9.-]{0,80}$/);
     if (name.endsWith('.sh')) exec(bash, ['--noprofile', '--norc', '-n'], file(name));
   }
   const sources = file('server.tar.gz');
+  assert.ok(file('native/check.sh').toString().endsWith(read('check.sh')));
+  const native = exec('tar', ['-tzf', '-'], file('native.tar.gz')).toString().split(/\r?\n/);
+  for (const name of ['packaging/units/my-claw.service', 'packaging/install.sh', 'packaging/update.sh',
+    'packaging/myclaw-stub.sh', 'src/index.ts', 'scripts/myclaw.sh', 'bun.lock']) assert.ok(native.includes(name), name);
+  for (const name of native) assert.doesNotMatch(name, /(?:^|\/)(?:\.\.|\.git|\.env|\.work|node_modules|guided|compose)(?:\/|$)/);
   assert.equal(file('sources.sha256').toString(), sha256(sources) + '  server.tar.gz\n');
   assert.equal(file('revision').toString().trim(), sha256(gunzipSync(sources)));
   const contents = exec('tar', ['-tzf', '-'], sources).toString().split(/\r?\n/);
@@ -67,6 +73,11 @@ test('receiver retries reuse verified files and leave no partial upload', t => {
   exec(bash, ['--noprofile', '--norc', 'tests-e2e/guided/receiver.sh']);
 });
 
+test('native installs resume after HTTPS failure without repeating setup or exposing the browser', t => {
+  if (process.platform !== 'linux') return t.skip('Requires Linux filesystem semantics and jq');
+  exec(bash, ['--noprofile', '--norc', 'tests-e2e/guided/native-install.sh']);
+});
+
 test('port check handles IPv4-only kernels and checks both tables when available', t => {
   const dir = mkdtempSync(join(tmpdir(), 'myclaw-guided-net-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -85,7 +96,8 @@ test('port check handles IPv4-only kernels and checks both tables when available
 
 test('only protection of a previously installed host can proceed without Buildx', () => {
   const check = read('check.sh');
-  const probe = check.slice(check.indexOf('if command -v docker'), check.indexOf("printf 'EASY1 OK"));
+  const probe = check.slice(check.lastIndexOf('if command -v docker'), check.lastIndexOf("printf 'EASY1 OK"));
+  assert.match(probe, /docker buildx version/);
   const mock = `
     mode=$1
     deny() { exit 1; }
