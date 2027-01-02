@@ -35,6 +35,7 @@ const tools = [
   'https.sh', 'https/renew.sh', 'https/proxy.sh', 'https/nginx.conf',
   'native/receive.sh', 'native/run.sh', 'native/https.sh',
   'native/apt.sh', 'native/cloud-init.py', 'native/state.sh',
+  'native/updates.py', 'native/health.py',
 ];
 
 // These fixed regular files need neither filesystem metadata nor a temporary
@@ -85,6 +86,14 @@ export function pack() {
     }
     files.set(name, script);
   }
+  // A single isolated stdin program also works on older native installs.
+  // Never import a Python module from the target's service-owned tree.
+  files.set('native/care.py', Buffer.concat([
+    Buffer.from('#!/usr/bin/python3\n'), files.get('native/updates.py'),
+    Buffer.from('\n'), files.get('native/health.py'),
+  ]));
+  files.delete('native/updates.py');
+  files.delete('native/health.py');
   files.set('version', version + '\n');
   // Both probes run from stdin before any other file has been transferred.
   files.set('native/check.sh', '#!/usr/bin/env bash\nset -- "$1" native "${2:-}"\n' + files.get('check.sh'));

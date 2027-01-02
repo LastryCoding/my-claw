@@ -4,6 +4,14 @@ The guided installation is an optional path alongside the native installer and C
 
 **Experimental.** Test this on a blank machine with an independent provider console. Never run it on a shared server. It installs system packages, can enable Docker and exposes a public HTTPS endpoint. The compatibility checks catch common conflicts. They cannot prove that a machine is unused.
 
+## Native diagnostics
+
+The verified guided archive includes a standalone Python program for a pinned, administrator-authorized SSH session. It runs with isolated Python from stdin and accepts the same hostname as the original installation. No resident root API, shell supplied by the agent, service-owned Python module or pairing token is used for administration. These checks do not change the installation.
+
+The fixed response is `CARE1 services https appUpdates disk reboot linux last`. Services cover the native user units, loopback listeners and a 401 for anonymous health requests. HTTPS checks the local nginx route with certificate validation for the original hostname and the renewal units. It cannot verify public routing or predict the next renewal. App updates indicate a running, enabled timer. Disk requires 1 GiB free on each checked filesystem. The reboot field is based on the distribution marker, not a running-kernel comparison. Linux scheduling and evidence of a recent successful run are independent. Unknown is never a successful check.
+
+Mismatched or unsafe native installation records stop with status 45. A public binding on a known private port or a successful anonymous health request stops with 46. Other failures are reduced to status words. Output contains no host, process details, paths, credentials or invitation.
+
 ## Native mode on Android
 
 The native choice uses the regular Linux layout. It needs a dedicated, fresh Debian 13 or Ubuntu 24.04 x86-64 host with systemd, Python 3 and a directly assigned public IPv4. A single A record without AAAA is also supported. Plan for 4 GB RAM and 30 GB disk. The fresh probe requires 2,900 MiB available and 10 GiB free under /opt. SSH and TCP 80/443 must be reachable. No provider API, firewall rules or SSH settings are changed.

@@ -34,6 +34,12 @@ test('same CLI and mobile bytes, fixed metadata and only reviewed source files',
     assert.ok(file(name).equals(committed), name);
     assert.equal(committed.toString(), read(name));
   }
+  const care = file('native/care.py');
+  assert.equal(care.toString(), '#!/usr/bin/python3\n' + read('native/updates.py') + '\n' + read('native/health.py'));
+  assert.ok(care.length < 65536);
+  assert.equal(exec(python, ['-I', '-B', '-c', 'import sys; compile(sys.stdin.buffer.read(), "care", "exec")'], care).length, 0);
+  assert.throws(() => exec(python, ['-I', '-B', '-', 'invalid', 'shell'], care),
+    error => error.status === 45 && !error.stdout.length && !error.stderr.length);
   for (const name of items) {
     assert.match(name, /^(?:(?:https|native)\/)?[a-zA-Z0-9][a-zA-Z0-9.-]{0,80}$/);
     if (name.endsWith('.sh')) exec(bash, ['--noprofile', '--norc', '-n'], file(name));
@@ -76,6 +82,12 @@ test('receiver retries reuse verified files and leave no partial upload', t => {
 
 test('native first boot only accepts terminal cloud-init status', () => {
   assert.equal(exec(python, ['-I', '-B', 'tests-e2e/guided/native-cloud-init.py']).length, 0);
+});
+
+test('native diagnostics and distribution policy fixtures use no live system services', () => {
+  for (const name of ['health', 'updates']) {
+    exec(python, ['-I', '-B', 'tests-e2e/guided/native-' + name + '.py']);
+  }
 });
 
 test('native package contention and dpkg failures are distinct', () => {
