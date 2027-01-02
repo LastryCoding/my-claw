@@ -1,4 +1,4 @@
-"""Read-only native checks. The packer supplies linux_updates in the same trusted stream."""
+"""Native care. The packer supplies linux_updates in the same trusted stream."""
 import os
 from pathlib import Path
 import platform
@@ -157,11 +157,107 @@ def checks(host, user):
     return services, https, auto, disk_space()
 
 
+# Only this unprivileged process opens the service's files. In particular,
+# device tokens never cross argv, stdout, SSH, the journal or a redirect.
+ACTIVITY = r"""
+import http.client
+import json
+from pathlib import Path
+import sys
+
+home = Path.home()
+base = home / ".my-claw"
+
+def read(path):
+    with path.open("rb") as stream:
+        return json.loads(stream.read(1024 * 1024))
+
+def request(port, path, headers):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+    conn.request("GET", path, headers=headers)
+    response = conn.getresponse()
+    if response.status != 200:
+        sys.exit(1)
+    return json.loads(response.read(1024 * 1024))
+
+def idle(install):
+    for kind in ("holds", "pages"):
+        try:
+            if read(base / "browser" / (kind + ".json"))[kind] != []:
+                return False
+        except FileNotFoundError:
+            pass
+    for folder in (home / "Downloads", base / "browser" / "downloads"):
+        if folder.is_dir() and any(p.suffix == ".crdownload" for p in folder.iterdir()):
+            return False
+    # Playwright can still be writing after the page itself has closed.
+    transfers = request(9223, "/downloads", {})["downloads"]
+    if not isinstance(transfers, list) or any(t["state"] not in ("ready", "failed") for t in transfers):
+        return False
+    tabs = request(9222, "/json/list", {})
+    blank = {"about:blank", "chrome://newtab/", "chrome://new-tab-page/", "chrome://new-tab-page-third-party/"}
+    if not isinstance(tabs, list):
+        return False
+    pages = [tab["url"] for tab in tabs if tab["type"] == "page"]
+    if len(pages) > 1 or any(url not in blank for url in pages):
+        return False
+    channel = read(base / "config.json")["channels"]["my-claw-app"]
+    devices = channel["devices"]
+    if channel["port"] != 18080 or channel["loopbackOnly"] is not True:
+        return False
+    if install:
+        return not any(device.get("lastSeenAt") for device in devices.values())
+    for device_id, device in devices.items():
+        if device.get("enabled") is not False and device.get("lastSeenAt") and device.get("token"):
+            result = request(18080, "/health", {"X-My-Claw-Device": device_id,
+                                                "Authorization": "Bearer " + device["token"]})
+            return result.get("activeRun") is False
+    return False
+
+if __name__ == "__main__":
+    sys.exit(0 if idle(sys.argv[1] == "install") else 1)
+"""
+
+
+def idle(user, action):
+    return (command("ss", "-H", "-tn", "state", "established", "( sport = :5900 or sport = :6080 )") == ""
+            and command("/usr/bin/python3", "-I", "-B", "-c", ACTIVITY, action,
+                        user=user, timeout=8) == "")
+
+
+def maintain(host, user, distro, action, states):
+    import fcntl
+
+    def safe():
+        return disk_space() == "ok" and listeners() == "ok" and idle(user, action)
+
+    # Share the installer's lock, even across two separate SSH connections.
+    fd = os.open(STATE, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            _, last = linux_updates(distro, False)
+            return states, "busy", last
+        require(identity(host) == (distro, *user))
+        if combine(*states) != "ok":
+            _, last = linux_updates(distro, False)
+            return states, "failed", last
+        linux, last = linux_updates(distro, True, safe)
+        return checks(host, user), linux, last
+    finally:
+        os.close(fd)
+
+
 def report(host, action):
-    require(action == "health")
+    require(action in ("health", "enable", "install"))
     distro, uid, gid = identity(host)
-    states = checks(host, (uid, gid))
-    linux, last = linux_updates(distro, False)
+    user = (uid, gid)
+    states = checks(host, user)
+    if action == "health":
+        linux, last = linux_updates(distro, False)
+    else:
+        states, linux, last = maintain(host, user, distro, action, states)
     return " ".join(("CARE1", *states, reboot(distro), linux, last))
 
 

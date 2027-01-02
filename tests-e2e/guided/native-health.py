@@ -1,5 +1,8 @@
 """Hermetic fixtures. No process, credential store or live service is used."""
+import json
 import os
+import sys
+import tempfile
 from pathlib import Path
 import runpy
 import stat
@@ -42,6 +45,79 @@ class Fixture(unittest.TestCase):
         self.updates.assert_called_with("debian", False)
         with self.assertRaisesRegex(SystemExit, "45"):
             report("care.test", "shell")
+
+    def test_activity_is_unprivileged_and_unknown_is_busy(self):
+        run = Mock(return_value="")
+        with patch.dict(api, command=run):
+            self.assertTrue(api["idle"]((1001, 1001), "enable"))
+            self.assertEqual(run.call_args.kwargs["user"], (1001, 1001))
+            self.assertEqual(run.call_args.args[0:4], ("/usr/bin/python3", "-I", "-B", "-c"))
+            for run.return_value in ("ESTAB", None):
+                self.assertFalse(api["idle"]((1001, 1001), "enable"))
+
+    def test_browser_and_agent_work_are_preserved(self):
+        with tempfile.TemporaryDirectory() as root:
+            fixture = {"__name__": "fixture"}
+            with patch.object(Path, "home", return_value=Path(root)):
+                exec(api["ACTIVITY"], fixture)
+            base = Path(root) / ".my-claw"
+            browser = base / "browser"
+            browser.mkdir(parents=True)
+
+            def save(devices):
+                app = {"port": 18080, "loopbackOnly": True, "devices": devices}
+                (base / "config.json").write_text(json.dumps({"channels": {"my-claw-app": app}}))
+
+            idle = fixture["idle"]
+            pages = [{"type": "page", "url": "about:blank"}]
+            health = {"activeRun": False}
+            downloads = []
+            services = {9222: pages, 9223: {"downloads": downloads}, 18080: health}
+            fixture["request"] = lambda port, *args: services[port]
+            save({})
+            self.assertTrue(idle(True))
+            self.assertFalse(idle(False))
+            save({"phone": {"lastSeenAt": "yesterday", "token": "test-token"}})
+            self.assertFalse(idle(True))
+            self.assertTrue(idle(False))
+            for value in (True, None, "false", 0):
+                health["activeRun"] = value
+                self.assertFalse(idle(False))
+            health["activeRun"] = False
+            for state in ("saving", "unexpected"):
+                downloads[:] = [{"state": state}]
+                self.assertFalse(idle(False))
+            downloads[:] = [{"state": "ready"}]
+            self.assertTrue(idle(False))
+            for kind in ("holds", "pages"):
+                path = browser / (kind + ".json")
+                path.write_text(json.dumps({kind: [{}]}))
+                self.assertFalse(idle(False))
+                path.unlink()
+            download = Path(root) / "Downloads" / "active.crdownload"
+            download.parent.mkdir()
+            download.touch()
+            self.assertFalse(idle(False))
+            download.unlink()
+            pages[0]["url"] = "https://example.org/form"
+            self.assertFalse(idle(False))
+            save({"phone": {"token": "not-yet-paired"}})
+            self.assertFalse(idle(True))
+
+    @unittest.skipUnless(sys.platform == "linux", "requires Linux advisory locks")
+    def test_exclusive_lock_and_disk_failure_never_enable_updates(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as root, patch.dict(api, STATE=Path(root)):
+            fd = os.open(root, os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                self.assertIn(" busy ", report("care.test", "enable"))
+            finally:
+                os.close(fd)
+            with patch.dict(api, disk_space=lambda: "failed"):
+                self.assertIn(" failed unknown failed ", report("care.test", "enable"))
+            for call in self.updates.call_args_list:
+                self.assertFalse(call.args[1])
 
     def test_no_root_service_bus(self):
         with patch.object(api["subprocess"], "run", return_value=SimpleNamespace(

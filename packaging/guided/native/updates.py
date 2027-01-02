@@ -1,8 +1,10 @@
-"""Observe the distribution's scheduled security updates."""
+"""Observe or enable the distribution's scheduled security updates."""
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
+import tempfile
 import time
 
 
@@ -11,19 +13,38 @@ class _UpdateStop(Exception):
 
 
 class _LinuxUpdates:
-    env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
+    # postinst may turn on 20auto-upgrades before the first simulation. Keep
+    # only unattended upgrades paused through a disconnect, not list refreshes.
+    pause = b'// MyClaw guided setup: pending dry run\nAPT::Periodic::Unattended-Upgrade "0";\n'
+    schedule = b'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n'
+    locks = {
+        "/var/lib/dpkg/lock", "/var/lib/dpkg/lock-frontend", "/var/lib/apt/lists/lock",
+        "/var/cache/apt/archives/lock", "/run/unattended-upgrades.lock", "/var/lib/apt/daily_lock",
+    }
+    dependencies = {
+        "unattended-upgrades", "python3-apt", "python3-dbus", "python3-distro-info",
+        "distro-info-data", "lsb-base", "lsb-release", "ucf", "xz-utils", "libdbus-1-3",
+        "libcap2", "libapparmor1", "libexpat1", "sensible-utils", "python-apt-common",
+        "libtext-charwidth-perl", "libtext-wrapi18n-perl", "libatomic1", "libglib2.0-0t64",
+        "procps", "libproc2-0",
+    }
+    env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C",
+           "DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_MODE": "l"}
 
-    def __init__(self, distro, root=Path("/")):
+    def __init__(self, distro, can_apply, root=Path("/")):
         self.distro = distro
+        self.can_apply = can_apply
         self.root = root
         self.parts = root / "etc/apt/apt.conf.d"
+        self.guard = self.parts / "99myclaw-pending"
         self.defaults = self.parts / "19myclaw-periodic"
 
-    def run(self, *args, timeout=12, codes=(0,)):
+    def run(self, *args, timeout=12, codes=(0,), config=None, failure="unknown"):
+        env = self.env if config is None else dict(self.env, APT_CONFIG=str(config))
         result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, env=self.env, timeout=timeout)
+                                stderr=subprocess.DEVNULL, env=env, timeout=timeout)
         if result.returncode not in codes:
-            raise _UpdateStop("unknown")
+            raise _UpdateStop(failure)
         return result.stdout.decode("utf-8", "replace").strip()
 
     def last_run(self):
@@ -42,9 +63,34 @@ class _LinuxUpdates:
                 return "unknown"
         return "ok" if 0 <= time.time() - when <= 48 * 3600 else "unknown"
 
-    def policy(self, installed):
+    def paused(self):
+        try:
+            info = self.guard.lstat()
+        except FileNotFoundError:
+            return False
+        if (not stat.S_ISREG(info.st_mode) or info.st_size != len(self.pause)
+                or self.guard.read_bytes() != self.pause):
+            raise _UpdateStop("custom")
+        return True
+
+    def dump(self, pending):
+        if not pending:
+            return self.run("apt-config", "dump")
+        # Inspect the effective post-activation policy without unpausing it or
+        # overriding a later administrator change. Never used by a read-only scan.
+        with tempfile.TemporaryDirectory(dir=self.parts, prefix=".myclaw-") as directory:
+            folder = Path(directory)
+            for path in self.parts.iterdir():
+                if path != self.guard and not path.name.startswith(".") and path.is_file():
+                    (folder / path.name).symlink_to(path)
+            config = folder / ".apt.conf"
+            with config.open("x", encoding="ascii") as stream:
+                stream.write(f'Dir::Etc::parts "{folder}";\n')
+            return self.run("apt-config", "dump", config=config)
+
+    def policy(self, installed, pending=False):
         conf = {}
-        for line in self.run("apt-config", "dump").splitlines():
+        for line in self.dump(pending).splitlines():
             match = re.fullmatch(r'(\S+) "(.*)";', line)
             if match and match[2]:
                 conf.setdefault(match[1].lower(), []).append(match[2])
@@ -140,6 +186,14 @@ class _LinuxUpdates:
             if self.run("systemctl", "is-active", timer, codes=(0, 3)) != "active":
                 raise _UpdateStop("off")
 
+    def idle(self):
+        if self.can_apply and not self.can_apply():
+            raise _UpdateStop("busy")
+        if self.locks.intersection(self.run("lslocks", "-n", "-r", "-o", "PATH").splitlines()):
+            raise _UpdateStop("busy")
+        if self.run("dpkg", "--audit"):
+            raise _UpdateStop("failed")
+
     def installed(self):
         state = self.run("dpkg-query", "-W", "-f=${db:Status-Status}", "unattended-upgrades", codes=(0, 1))
         if state not in ("", "not-installed", "installed"):
@@ -149,25 +203,114 @@ class _LinuxUpdates:
             raise _UpdateStop("failed")
         return state == "installed"
 
-    def check(self):
+    def create(self, target, content):
+        self.idle()
+        # A hard link publishes a complete file and cannot replace someone else's.
+        with tempfile.NamedTemporaryFile(dir=self.parts, prefix=".", delete=False) as handle:
+            path = Path(handle.name)
+            try:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+                handle.close()
+                path.chmod(0o644)
+                os.link(path, target)
+            finally:
+                handle.close()
+                path.unlink()
+
+    def install(self):
+        command = ["apt-get", "-o", "DPkg::Lock::Timeout=0", "--no-remove", "--no-upgrade",
+                   "--no-install-recommends", "install"]
+        plan = self.run(*command, "--simulate", "unattended-upgrades", timeout=45, failure="failed")
+        packages = {}
+        for line in plan.splitlines():
+            if (line.startswith(("Remv ", "Purg "))
+                    or (line.startswith("Conf ") and line.split(" ", 2)[1] not in packages)):
+                raise _UpdateStop("custom")
+            if not line.startswith("Inst "):
+                continue
+            match = re.fullmatch(r"Inst (\S+) \(([a-zA-Z0-9.+:~-]+) (.+) \[\w+\]\)", line)
+            origin = (r"Debian(?:-Security)?:13(?:\.\d+)?/stable(?:-updates|-security)?"
+                      if self.distro == "debian" else r"Ubuntu:24\.04/noble(?:-updates|-security)?")
+            if (not match or match[1] not in self.dependencies or match[1] in packages
+                    or not all(re.fullmatch(origin, entry) for entry in match[3].split(", "))):
+                raise _UpdateStop("custom")
+            packages[match[1]] = match[2]
+        if "unattended-upgrades" not in packages:
+            raise _UpdateStop("failed")
+        if not self.paused():
+            self.create(self.guard, self.pause)
+        if 'apt::periodic::unattended-upgrade "0";' not in self.dump(False).lower().splitlines():
+            raise _UpdateStop("custom")
+        self.idle()
+        # A lost SSH session or a slow maintainer script must not kill dpkg.
+        # A separate system unit survives logind closing the SSH session. No
+        # application-owned file or caller-supplied argument runs in this unit.
+        install = ["systemd-run", "--quiet", "--collect", "--wait", "--unit=myclaw-native-packages",
+                   "--property=StandardOutput=null", "--property=StandardError=null",
+                   "/usr/bin/env", "-i", *(f"{k}={v}" for k, v in self.env.items()),
+                   *command, "-y", *(f"{k}={v}" for k, v in packages.items())]
+        process = subprocess.Popen(install,
+                                   env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True)
+        if process.wait(timeout=180) or not self.installed():
+            raise _UpdateStop("failed")
+
+    def check(self, enable):
         self.ready()
         installed = self.installed()
-        if not self.policy(installed) or not installed:
+        pending = self.paused()
+        if pending and not enable:
+            return "off"
+        scheduled = self.policy(installed, pending)
+        if not enable and not (installed and scheduled):
             return "off"
         self.repositories()
-        return "on"
+        if installed and scheduled and not pending:
+            return "on"
+        self.idle()
+        # A stale local index can still produce a successful dry run offline.
+        # Refresh indexes only for a prospective change, never during a scan.
+        self.run("apt-get", "-o", "APT::Update::Error-Mode=any", "-o", "Acquire::Retries=0",
+                 "-o", "Acquire::http::Timeout=15", "-o", "Acquire::https::Timeout=15",
+                 "update", "-qq", timeout=90, failure="failed")
+        self.repositories()
+        if self.installed() != installed or self.policy(installed, pending) != scheduled:
+            raise _UpdateStop("busy")
+        self.idle()
+        if not installed:
+            self.install()
+            pending = self.paused()
+            scheduled = self.policy(True, pending)
+        self.idle()
+        # A cold Ubuntu cache can take over two minutes to calculate the
+        # transaction. A timeout must leave the pending policy paused.
+        self.run("unattended-upgrade", "--dry-run", timeout=240, failure="failed")
+        self.ready()
+        self.repositories()
+        if self.policy(True, pending) != scheduled:
+            raise _UpdateStop("custom")
+        if not scheduled:
+            self.create(self.defaults, self.schedule)
+        if pending:
+            self.idle()
+            if not self.paused() or not self.policy(True, True):
+                raise _UpdateStop("failed")
+            self.guard.unlink()
+        return "on" if self.check(False) == "on" else "failed"
 
 
-def linux_updates(distro: str, enable: bool = False) -> tuple[str, str]:
+def linux_updates(distro: str, enable: bool, can_apply=None) -> tuple[str, str]:
     if distro not in ("debian", "ubuntu"):
         return "unknown", "unknown"
-    updates = _LinuxUpdates(distro)
+    updates = _LinuxUpdates(distro, can_apply)
     try:
-        status = updates.check()
+        status = updates.check(enable)
     except _UpdateStop as stop:
         status = stop.args[0]
     except (OSError, subprocess.SubprocessError):
-        status = "unknown"
+        status = "failed" if enable else "unknown"
     try:
         last = updates.last_run()
     except (_UpdateStop, OSError, subprocess.SubprocessError):

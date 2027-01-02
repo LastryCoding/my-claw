@@ -12,6 +12,16 @@ The fixed response is `CARE1 services https appUpdates disk reboot linux last`. 
 
 Mismatched or unsafe native installation records stop with status 45. A public binding on a known private port or a successful anonymous health request stops with 46. Other failures are reduced to status words. Output contains no host, process details, paths, credentials or invitation.
 
+## Native Linux updates
+
+Only a receiver with `# native-care-v1` accepts the optional fourth argument `care`. After deployment, before requesting a short-lived invitation, it runs the verified helper in install mode. Older clients still receive just the invitation. Existing paired installations can run `health` or `enable` using the same fixed program from a new pinned SSH connection. Neither action runs setup or pairs a device.
+
+The helper takes the native installation lock and checks available space, private services, authenticated engine activity, browser pages, saved work, downloads and VNC connections. It reads service data only as the unprivileged user. Unknown activity defers a change. Initial setup has no paired device to ask yet and requires an unclaimed configuration. The service user's view of activity is advisory. It never grants privileges.
+
+On Debian 13 or Ubuntu 24.04 the helper inspects the actual APT timers, schedule, origins and index metadata. A recognized active policy stays untouched. An inactive timer, explicit opt-out, unsupported sources or custom policy may require administrator review. Before activation it refreshes indexes, simulates any missing dependencies and rejects package replacements, removals or unrelated upgrades. A temporary `99myclaw-pending` fragment keeps the package's own post-install scripts from scheduling upgrades before a successful `unattended-upgrade --dry-run`. Installation of missing packages runs in a separate systemd unit. An interrupted attempt can leave the exact pause fragment in place. Retry on the same host when APT is idle. No package lock is deleted or package rollback attempted.
+
+The helper never runs a full upgrade, adds an automatic reboot or edits SSH, network policy or credentials. Subsequent unattended runs follow the distribution's schedule and allowed origins, which may include the base release. They can restart services independently of MyClaw activity. An active policy does not prove that patches were installed. A recent successful distribution stamp is reported separately, including successful runs with no eligible packages. See [Debian unattended-upgrade](https://manpages.debian.org/trixie/unattended-upgrades/unattended-upgrade.8.en.html) and [Ubuntu automatic updates](https://ubuntu.com/server/docs/how-to/software/automatic-updates/).
+
 ## Native mode on Android
 
 The native choice uses the regular Linux layout. It needs a dedicated, fresh Debian 13 or Ubuntu 24.04 x86-64 host with systemd, Python 3 and a directly assigned public IPv4. A single A record without AAAA is also supported. Plan for 4 GB RAM and 30 GB disk. The fresh probe requires 2,900 MiB available and 10 GiB free under /opt. SSH and TCP 80/443 must be reachable. No provider API, firewall rules or SSH settings are changed.

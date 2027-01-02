@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
+# native-care-v1
 # The reviewed Android client supplies exactly one binary payload on stdin.
 set -euo pipefail
 set +x
 umask 077
+[[ $# == 3 || ( $# == 4 && $4 == care ) ]] || exit 31
 host=$1 review=$2 digest=$3
 [[ "$host" =~ ^[a-z0-9][a-z0-9.-]{1,251}[a-z0-9]$ && "$review" =~ ^(ubuntu|debian)-(fresh|resume)-native$ &&
    "$digest" =~ ^[0-9a-f]{64}$ && $EUID = 0 && ! -L /opt && $(stat -c '%u:%a' /opt) =~ ^0:7[05][05]$ ]] || exit 31
@@ -51,5 +53,15 @@ systemd-run --quiet --collect --wait --unit=myclaw-native-deploy \
   --property=RuntimeMaxSec=2400 --property=UMask=0077 \
   /usr/bin/env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C \
   /bin/bash "$release/native/run.sh" apply "$host" --yes </dev/null >/dev/null
+if [[ $# == 4 ]]; then
+  # Never delay a short-lived invitation while waiting for the package manager.
+  # No pairing data or credentials are passed to this optional step.
+  report=$(python3 -I -B native/care.py "$host" install 2>/dev/null) || {
+    code=$?
+    case "$code" in 45|46) exit "$code" ;; esac
+    report=
+  }
+fi
 # Only SSH sees the invitation. It never crosses the systemd journal.
 bash native/run.sh pair "$host"
+if [[ $# == 4 && -n ${report:-} ]]; then printf '%s\n' "$report"; fi

@@ -14,6 +14,16 @@ sed -e 's|/opt|'"$lab"'/opt|g' -e 's|/home/myclaw|'"$lab"'/home/myclaw|g' \
     -e 's/\$EUID/0/g' -e 's|^  cd /$|  cd "$lab"|' "$base/run.sh" > tree/native/run.sh
 sed -e 's|/opt|'"$lab"'/opt|g' -e 's/\$EUID/0/g' "$base/receive.sh" >receive.sh
 cp "$base/apt.sh" tree/native/
+cat > tree/native/care.py <<'EOF'
+import os
+import sys
+from pathlib import Path
+assert sys.argv[1:] == ["guided.example.org", "install"]
+assert (Path(os.environ["lab"]) / "opt/myclaw-native/ready").is_file()
+if os.environ.get("care_exit"):
+    sys.exit(int(os.environ["care_exit"]))
+print("CARE1 ok ok ok ok no busy unknown")
+EOF
 sed -e 's|/opt|'"$lab"'/opt|g' -e 's|/home/myclaw|'"$lab"'/home/myclaw|g' \
     -e 's|^  cd /$|  cd "$lab"|' "$base/state.sh" > tree/native/state.sh
 cat > tree/native/cloud-init.py <<'EOF'
@@ -115,16 +125,19 @@ export -f stat useradd id getent apt-get dpkg lslocks curl sleep ss runuser syst
 export target=guided.example.org
 attempt() {
   local actual=0
-  bash receive.sh "$target" "$2" "$digest" <"${3:-package}" >result || actual=$?
+  bash receive.sh "$target" "$2" "$digest" ${option:+"$option"} <"${3:-package}" >result || actual=$?
   [[ $actual == "$1" ]] || { echo "Expected $1 but got $actual"; exit 1; }
   if [[ $actual == 0 ]]; then
-    [[ $(cat result) == "https://$target/pair#0123ABCD" ]]
+    local expected="https://$target/pair#0123ABCD"
+    if [[ ${option:-} == care && -z ${care_exit:-} ]]; then expected+=$'\nCARE1 ok ok ok ok no busy unknown'; fi
+    [[ $(cat result) == "$expected" ]]
   else
     [[ ! -s result ]]
   fi
   [[ -z $(find opt -maxdepth 1 -name '.myclaw-upload-*' -print -quit) ]]
 }
 attempt 32 debian-fresh-native partial
+option=unknown attempt 31 debian-fresh-native
 attempt 31 debian-fresh-install
 attempt 31 ubuntu-fresh-native
 touch fail_plan
@@ -183,6 +196,10 @@ target=other.example.org attempt 31 debian-resume-native
 touch exposed
 attempt 35 debian-resume-native
 rm exposed
+option=care care_exit=45 attempt 45 debian-resume-native
+option=care care_exit=46 attempt 46 debian-resume-native
+option=care care_exit=1 attempt 0 debian-resume-native
+option=care attempt 0 debian-resume-native
 attempt 0 debian-resume-native
 config=home/myclaw/.my-claw/config.json
 echo '{"channels":{"my-claw-app":{"devices":{"phone":{"enabled":true}}}}}' >"$config"
@@ -196,6 +213,7 @@ cp units units.snapshot
 cp tls tls.snapshot
 cp "$config" pending.json
 echo '{"channels":{"my-claw-app":{"devices":{"phone":{"enabled":false,"lastSeenAt":"2026-01-02"}}}}}' >"$config"
+option=care attempt 38 debian-resume-native
 attempt 38 debian-resume-native
 echo '{}' >"$config"
 attempt 44 debian-resume-native
