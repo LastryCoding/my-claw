@@ -27,7 +27,8 @@ test('same CLI and mobile bytes, fixed metadata and only reviewed source files',
   const items = exec('tar', ['-tzf', '-'], data).toString().trim().split(/\r?\n/);
   const scripts = ['install.sh', 'install.py', 'stack.py', 'transfer.py', 'manage.py', 'https.sh', 'https/proxy.sh',
     'https/nginx.conf', 'https/renew.sh', 'check.sh', 'receive.sh', 'run.sh', 'images.sh',
-    'native/receive.sh', 'native/https.sh', 'native/run.sh', 'native/apt.sh', 'native/cloud-init.py'];
+    'native/receive.sh', 'native/https.sh', 'native/run.sh', 'native/apt.sh', 'native/cloud-init.py',
+    'native/state.sh'];
   for (const name of scripts) {
     const committed = exec('git', ['show', 'HEAD:packaging/guided/' + name]);
     assert.ok(file(name).equals(committed), name);

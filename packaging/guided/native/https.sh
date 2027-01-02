@@ -157,8 +157,10 @@ fi
 listeners=$(ss -H -ltn '( sport = :80 or sport = :443 )')
 [[ -z "$listeners" ]] || die 'TCP 80 or 443 already in use.'
 if [[ "$mode" == fresh ]]; then
-  mkdir -m 700 "$state"
-  echo "native-https-v1 $host" > "$state/identity"
+  initial=$(mktemp -d "$state.new-XXXXXXXX")
+  echo "native-https-v1 $host" > "$initial/identity"
+  mv -nT "$initial" "$state"
+  [[ ! -e "$initial" ]] || die 'HTTPS state appeared during installation.'
 fi
 install -d -m 755 "$dropin" "$state/webroot" "$state/webroot/.well-known" "$state/webroot/.well-known/acme-challenge"
 write_unit() {

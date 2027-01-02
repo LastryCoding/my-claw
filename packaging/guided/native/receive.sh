@@ -17,10 +17,14 @@ head -c 10000001 >payload.tar.gz
 printf '%s  payload.tar.gz\n' "$digest" | sha256sum --status -c - || exit 32
 mkdir tree
 tar --no-same-owner -xzf payload.tar.gz -C tree || exit 32
+source tree/native/state.sh
 validate_review() {
   result=$(bash tree/native/check.sh "$host")
   read -r proto ok distro mode driver memory disk <<< "$result"
   [[ "$proto $ok" = "EASY1 OK" && "$driver" = native && "$review" = "$distro-$mode-native" ]] || exit 31
+  # A paired owner must invite the next device. Stop before caching a new
+  # bundle or asking systemd to do any work, even with an older installed build.
+  if [[ "$mode" == resume ]]; then check_resume; fi
   bash tree/native/https.sh plan "$host" >/dev/null || exit 39
 }
 validate_review

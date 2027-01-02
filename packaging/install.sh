@@ -215,27 +215,50 @@ chown -R "${TARGET_USER}:${TARGET_USER}" /var/log/my-claw
 # Config and secrets live in the user's home, where the server reads them. 600: the config
 # carries provider keys and every paired device's token, on a machine that runs an agent with
 # a shell.
-if [ ! -f "${TARGET_HOME}/.my-claw/config.json" ]; then
-  cp "${PROJECT_DIR}/etc/config.json" "${TARGET_HOME}/.my-claw/config.json"
-  echo "Installed config template to ${TARGET_HOME}/.my-claw/config.json"
+if [ "$GUIDED_SOURCE" = 1 ]; then
+  # Read the private templates as root, but publish as the service user. An
+  # interrupted write never leaves a truncated file that the next run will keep.
+  seed_guided_file() {
+    as_user bash -euc '
+      umask 077
+      dest="$HOME/.my-claw/$1"
+      [[ ! -L "$dest" ]] || exit 44
+      if [[ -f "$dest" ]]; then exit 0; fi
+      tmp=$(mktemp "$dest.new-XXXXXXXX")
+      trap "rm -f -- \"\$tmp\"" EXIT
+      cat >"$tmp"
+      if [[ "$1" == .env ]]; then
+        printf "\nMY_CLAW_RELEASE_URL=%s\n" "$2" >>"$tmp"
+      fi
+      mv -nT "$tmp" "$dest"
+      [[ ! -e "$tmp" ]] || exit 44
+    ' seed "$1" "$MY_CLAW_RELEASE_URL" <"$PROJECT_DIR/etc/$2"
+  }
+  seed_guided_file config.json config.json
+  seed_guided_file .env .env.example
+else
+  if [ ! -f "${TARGET_HOME}/.my-claw/config.json" ]; then
+    cp "${PROJECT_DIR}/etc/config.json" "${TARGET_HOME}/.my-claw/config.json"
+    echo "Installed config template to ${TARGET_HOME}/.my-claw/config.json"
+  fi
+  if [ ! -f "${TARGET_HOME}/.my-claw/.env" ]; then
+    cp "${PROJECT_DIR}/etc/.env.example" "${TARGET_HOME}/.my-claw/.env"
+    echo "Installed env template to ${TARGET_HOME}/.my-claw/.env"
+  fi
+  # The release source install-remote.sh came from: written once, so updates use it from then on.
+  # docs/release-source.md
+  if [ -n "${MY_CLAW_RELEASE_URL:-}" ]; then
+    for name in MY_CLAW_RELEASE_URL MY_CLAW_RELEASE_KEY; do
+      sed -i "/^${name}=/d" "${TARGET_HOME}/.my-claw/.env"
+      if [ -n "${!name:-}" ]; then
+        printf '%s=%s\n' "$name" "${!name}" >> "${TARGET_HOME}/.my-claw/.env"
+      fi
+    done
+    echo "Release source: ${MY_CLAW_RELEASE_URL}"
+  fi
+  chmod 600 "${TARGET_HOME}/.my-claw/config.json" "${TARGET_HOME}/.my-claw/.env"
+  chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/.my-claw/config.json" "${TARGET_HOME}/.my-claw/.env"
 fi
-if [ ! -f "${TARGET_HOME}/.my-claw/.env" ]; then
-  cp "${PROJECT_DIR}/etc/.env.example" "${TARGET_HOME}/.my-claw/.env"
-  echo "Installed env template to ${TARGET_HOME}/.my-claw/.env"
-fi
-# The release source install-remote.sh came from: written once, so updates use it from then on.
-# docs/release-source.md
-if [ -n "${MY_CLAW_RELEASE_URL:-}" ]; then
-  for name in MY_CLAW_RELEASE_URL MY_CLAW_RELEASE_KEY; do
-    sed -i "/^${name}=/d" "${TARGET_HOME}/.my-claw/.env"
-    if [ -n "${!name:-}" ]; then
-      printf '%s=%s\n' "$name" "${!name}" >> "${TARGET_HOME}/.my-claw/.env"
-    fi
-  done
-  echo "Release source: ${MY_CLAW_RELEASE_URL}"
-fi
-chmod 600 "${TARGET_HOME}/.my-claw/config.json" "${TARGET_HOME}/.my-claw/.env"
-chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/.my-claw/config.json" "${TARGET_HOME}/.my-claw/.env"
 
 # edge-tts, the default (cloud) text-to-speech, in a venv the server's unit puts on its PATH.
 if [ ! -x "${TARGET_HOME}/.my-claw/runtime/venv/bin/edge-tts" ]; then
@@ -244,6 +267,14 @@ if [ ! -x "${TARGET_HOME}/.my-claw/runtime/venv/bin/edge-tts" ]; then
   as_user "${TARGET_HOME}/.my-claw/runtime/venv/bin/pip" install -q "edge-tts==${EDGE_TTS_VERSION}"
 fi
 
+# The guided receiver publishes this tree only after all root work succeeds.
+# Its service user cannot reach the staging parent or change the files mid-install.
+FINAL_APP_DIR=$APP_DIR
+if [ "$GUIDED_SOURCE" = 1 ]; then
+  [[ $PROJECT_DIR =~ ^/opt/myclaw-native/\.stage-[a-zA-Z0-9]{8}/source$ ]] || exit 44
+  APP_DIR="${PROJECT_DIR%/source}/app"
+  [[ ! -e "$APP_DIR" && ! -L "$APP_DIR" ]] || exit 44
+fi
 # The tree: one release directory, `current` pointing at it. A reinstall of the same version
 # replaces the directory; another version becomes current and the old one the rollback.
 mkdir -p "${APP_DIR}/releases"
@@ -263,7 +294,7 @@ fi
 cat > "${APP_DIR}/.install-meta" <<EOF
 USER=${TARGET_USER}
 HOME=${TARGET_HOME}
-APP_DIR=${APP_DIR}
+APP_DIR=${FINAL_APP_DIR}
 EOF
 chown -R "${TARGET_USER}:${TARGET_USER}" "$APP_DIR"
 

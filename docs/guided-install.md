@@ -32,6 +32,18 @@ force through an interrupted transaction or reset cloud-init. A disconnected pho
 | 41 | Another package transaction is busy. Wait and check again. |
 | 42 | Package state needs attention. Have an administrator inspect `dpkg --audit`. |
 | 43 | The provider's provisioning failed. Check `cloud-init status --long` privately with the provider before retrying. |
+| 44 | The owner, state files, device configuration or installation layout disagree. Preserve the server and ask for help. |
+
+The receiver checks the service account and its UID before reusing a setup. It reads device
+history as that account. A device that connected once ends first pairing (exit 38), even if later
+disabled. The receiver stops before saving the upload or starting a job. The CLI repeats its own
+check at pairing time. An unused invitation does not block a retry.
+
+The root installer prepares the release in a private directory. Only after the runtime checks
+succeed does it move the tree to `pending` under `/opt/myclaw-native`. A retry can complete the
+`prepared` marker and publish by rename to `/opt/my-claw`. Existing prepared installations are
+supported. A visible tree without its checkpoint is never replaced automatically. A crash before
+`pending` may repeat package work or leave private staging files. There is no filesystem rollback.
 
 Native mode does not include Docker-specific protection, automatic OS patching, backups, privileged administration tools or removal of host changes. Do not apply the Compose maintenance or removal instructions below to it. Rebuilding the disposable host discards all its data.
 

@@ -11,8 +11,6 @@ case "$action" in
   *) exit 2 ;;
 esac
 state=/opt/myclaw-native
-app=/opt/my-claw
-home=/home/myclaw
 release=$(cd "$(dirname "$0")/.." && pwd -P)
 [[ $EUID == 0 && $release =~ ^/opt/myclaw-native/build-[0-9a-f]{64}$ && ! -L "$state" &&
    $(stat -c '%u:%a' "$state") == 0:700 && $(stat -c '%u:%a' "$release") == 0:700 ]] || exit 37
@@ -23,17 +21,8 @@ result=$(bash native/check.sh "$host" applying)
 read -r proto ok distro mode driver memory disk <<< "$result"
 [[ "$proto $ok $mode $driver" == 'EASY1 OK resume native' ]] || exit 37
 
-as_user() (
-  cd /
-  runuser -u myclaw -- env HOME="$home" PATH=/usr/local/bin:/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$uid" \
-    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@" 9<&-
-)
-account() {
-  uid=$(id -u myclaw)
-  [[ "$uid" -gt 0 && $(getent passwd myclaw | cut -d: -f6) == "$home" && ! -L "$home" &&
-     $(stat -c %u "$home") == "$uid" && $(id -Gn myclaw) == myclaw ]] || exit 37
-  if [[ -f "$state/uid" ]]; then [[ $(cat "$state/uid") == "$uid" ]] || exit 37; fi
-}
+source native/state.sh
+check_resume
 health() {
   as_user systemctl --user is-active --quiet my-claw.service &&
     as_user systemctl --user is-active --quiet my-claw-auto-update.timer &&
@@ -49,7 +38,6 @@ health() {
 }
 if [[ "$action" == pair ]]; then
   [[ -f "$state/ready" ]] || exit 35
-  account
   health || exit 35
   bash native/https.sh status "$host" >/dev/null || exit 36
   result=$(as_user /usr/local/bin/myclaw setup --url "https://$host" 2>/dev/null) || exit 35
@@ -62,26 +50,33 @@ print(links[0])' "$host"
   exit
 fi
 
-if [[ ! -f "$state/prepared" ]]; then
+if [[ ! -f "$state/prepared" && ! -d "$pending" ]]; then
   source native/apt.sh
   guided_dpkg_audit
   guided_apt_update
   guided_apt_install ca-certificates curl procps iproute2 jq git ripgrep
+  check_resume
   if ! getent passwd myclaw >/dev/null; then
     [[ ! -e "$state/uid" && ! -e "$home" && ! -L "$home" ]] || exit 37
+    touch "$state/creating-user"
     useradd --system --create-home --user-group --home-dir "$home" --shell /bin/bash myclaw || exit 33
   fi
   account
   chmod 700 "$home"
-  printf '%s\n' "$uid" >"$state/uid"
+  if [[ ! -f "$state/uid" ]]; then
+    printf '%s\n' "$uid" >"$state/uid.new"
+    mv -T "$state/uid.new" "$state/uid"
+  fi
+  rm -f -- "$state/creating-user"
 
   # Use a private throwaway release tree. A retry never runs code from the
   # service user's installed copy as root or mutates the uploaded bundle.
   work=$(mktemp -d "$state/.stage-XXXXXXXX")
   trap 'rm -rf -- "$work"' EXIT
-  tar -xzf native.tar.gz --no-same-owner -C "$work" || exit 32
+  mkdir "$work/source"
+  tar -xzf native.tar.gz --no-same-owner -C "$work/source" || exit 32
   (
-    cd "$work"
+    cd "$work/source"
     mv packaging/units packaging/templates .
     mkdir etc
     mv packaging/.env.example etc/
@@ -110,15 +105,22 @@ VNC
   # Node and Chromium directories must be traversable by the service user.
   (cd / && umask 022 && MY_CLAW_RELEASE_URL=https://github.com/nerasse/my-claw \
     MYCLAW_GUIDED_APT="$release/native/apt.sh" \
-    bash "$work/packaging/install.sh" --user myclaw --guided-source) || {
+    bash "$work/source/packaging/install.sh" --user myclaw --guided-source) || {
       code=$?
-      case "$code" in 33|41|42) exit "$code" ;; *) exit 34 ;; esac
+      case "$code" in 33|41|42|44) exit "$code" ;; *) exit 34 ;; esac
     }
   as_user node --version >/dev/null && as_user chromium --version >/dev/null &&
     as_user "$home/.bun/bin/bun" --version >/dev/null || exit 34
-  touch "$state/prepared"
-else
-  account
+  # Only fully checked trees can reach pending. It stays behind the private
+  # root directory until prepared is durable enough for a subsequent retry.
+  mv -nT "$work/app" "$pending"
+  [[ ! -e "$work/app" ]] || exit 44
+  check_resume
+fi
+if [[ -d "$pending" ]]; then
+  if [[ ! -f "$state/prepared" ]]; then touch "$state/prepared"; fi
+  mv -nT "$pending" "$app"
+  [[ ! -e "$pending" ]] || exit 44
 fi
 
 if ! health; then
@@ -134,4 +136,4 @@ bash native/https.sh apply "$host" || {
   code=$?
   case "$code" in 33|41|42) exit "$code" ;; *) exit 36 ;; esac
 }
-touch "$state/ready"
+if [[ ! -f "$state/ready" ]]; then touch "$state/ready"; fi

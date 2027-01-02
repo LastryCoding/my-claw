@@ -14,6 +14,8 @@ sed -e 's|/opt|'"$lab"'/opt|g' -e 's|/home/myclaw|'"$lab"'/home/myclaw|g' \
     -e 's/\$EUID/0/g' -e 's|^  cd /$|  cd "$lab"|' "$base/run.sh" > tree/native/run.sh
 sed -e 's|/opt|'"$lab"'/opt|g' -e 's/\$EUID/0/g' "$base/receive.sh" >receive.sh
 cp "$base/apt.sh" tree/native/
+sed -e 's|/opt|'"$lab"'/opt|g' -e 's|/home/myclaw|'"$lab"'/home/myclaw|g' \
+    -e 's|^  cd /$|  cd "$lab"|' "$base/state.sh" > tree/native/state.sh
 cat > tree/native/cloud-init.py <<'EOF'
 import os
 from pathlib import Path
@@ -37,7 +39,7 @@ if [[ "$1" == apply && -f "$lab/locked" ]]; then exit 41; fi
 [[ "$1" != apply || ! -e "$lab/fail_tls" ]]
 EOF
 touch src/packaging/{whisper-server.py,units/one,templates/one,.env.example} src/scripts/myclaw.sh
-echo '{"channels":{"my-claw-app":{}}}' >src/packaging/config.json
+echo '{"channels":{"my-claw-app":{"devices":{}}}}' >src/packaging/config.json
 cat >src/packaging/install.sh <<'EOF'
 set -eu
 [[ "$*" == '--user myclaw --guided-source' && $(umask) == 0022 ]]
@@ -48,8 +50,17 @@ cd "$(dirname "$0")/.."
 jq -e '.channels["my-claw-app"] | .port == 18080 and .loopbackOnly and .web.trustedProxies == ["127.0.0.1"]' etc/config.json
 test -x scripts/myclaw.sh
 grep -q '127.0.0.1:6080' "$lab"/home/myclaw/.config/systemd/user/my-claw-novnc.service.d/loopback.conf
-echo installed >>"$lab/installs"
+APP_DIR="$lab/opt/my-claw" GUIDED_SOURCE=1 PROJECT_DIR="$PWD"
+TARGET_USER=myclaw TARGET_HOME="$lab/home/myclaw" VERSION=1.0.0
+mkdir -p "$TARGET_HOME/.my-claw"
+as_user() { HOME="$TARGET_HOME" "$@"; }
+chown() { :; }
 EOF
+sed -n '/^  seed_guided_file() {/,/^  seed_guided_file .env .env.example$/p' "$base/../../install.sh" >>src/packaging/install.sh
+# Use the upstream release layout, including the actual metadata and symlink.
+sed -n '/^FINAL_APP_DIR=/,/^chown -R .*"\$APP_DIR"$/p' "$base/../../install.sh" |
+  sed 's|/opt|'"$lab"'/opt|g' >>src/packaging/install.sh
+echo 'echo installed >>"$lab/installs"' >>src/packaging/install.sh
 tar czf tree/native.tar.gz -C src .
 tar czf package -C tree native native.tar.gz
 digest=$(sha256sum package | cut -d' ' -f1)
@@ -78,6 +89,7 @@ runuser() {
   while [[ $1 == env || $1 == *=* ]]; do shift; done
   case "$1" in
     bash) HOME="$lab/home/myclaw" bash ;;
+    timeout) "$@" ;;
     */update.sh) touch "$lab/started" ;;
     systemctl) [[ -e "$lab/started" ]] ;;
     node|chromium|*/bun) : ;;
@@ -89,8 +101,16 @@ runuser() {
 }
 systemd-run() {
   [[ "$*" == *"native/run.sh apply "* ]] || return 99
+  echo start >>"$lab/units"
   bash native/run.sh apply "$target" --yes
 }
+mv() {
+  if [[ "${!#}" == "$lab/home/myclaw/.my-claw/.env" && -e "$lab/before_env" ]]; then return 45; fi
+  if [[ "${!#}" == "$lab/opt/my-claw" && -e "$lab/before_publish" ]]; then return 45; fi
+  command mv "$@" || return 1
+  if [[ "${!#}" == "$lab/opt/myclaw-native/pending" && -e "$lab/before_prepared" ]]; then return 45; fi
+}
+export -f mv
 export -f stat useradd id getent apt-get dpkg lslocks curl sleep ss runuser systemd-run
 export target=guided.example.org
 attempt() {
@@ -120,11 +140,37 @@ touch broken
 attempt 42 debian-fresh-native
 [[ ! -e home/myclaw && ! -e packages ]]
 rm broken
+mkdir home/myclaw
+attempt 44 debian-resume-native
+rmdir home/myclaw
 touch locked_install
 attempt 41 debian-resume-native
 rm locked_install
+state=opt/myclaw-native
+touch before_env
+attempt 34 debian-resume-native
+[[ ! -e home/myclaw/.my-claw/.env ]]
+[[ -z $(find home/myclaw/.my-claw -name '.env.new-*' -print -quit) ]]
+echo '{"channels":{"my-claw-app":{"devices":{}}},"kept":true}' >home/myclaw/.my-claw/config.json
+rm before_env
+touch before_prepared
+attempt 45 debian-resume-native
+grep -q '"kept":true' home/myclaw/.my-claw/config.json
+grep -Fxq 'MY_CLAW_RELEASE_URL=https://github.com/nerasse/my-claw' home/myclaw/.my-claw/.env
+[[ $(command stat -c %a home/myclaw/.my-claw/.env) == 600 ]]
+[[ -d $state/pending && ! -e $state/prepared && ! -e opt/my-claw ]]
+rm before_prepared
+touch before_publish
+attempt 45 debian-resume-native
+[[ -d $state/pending && -e $state/prepared && ! -e opt/my-claw ]]
+rm before_publish
+mkdir opt/my-claw
+attempt 44 debian-resume-native
+rmdir opt/my-claw
 touch locked
 attempt 41 debian-resume-native
+[[ ! -e $state/pending && -f opt/my-claw/current/packaging/install.sh ]]
+grep -Fxq "APP_DIR=$lab/opt/my-claw" opt/my-claw/.install-meta
 rm locked
 cp packages snapshot
 touch fail_tls
@@ -138,10 +184,36 @@ touch exposed
 attempt 35 debian-resume-native
 rm exposed
 attempt 0 debian-resume-native
+config=home/myclaw/.my-claw/config.json
+echo '{"channels":{"my-claw-app":{"devices":{"phone":{"enabled":true}}}}}' >"$config"
 boot_status=43 attempt 0 debian-resume-native
 cmp packages snapshot
+# The CLI is the final authority if a device connects during setup.
 touch paired
 attempt 38 debian-resume-native
+rm paired
+cp units units.snapshot
+cp tls tls.snapshot
+cp "$config" pending.json
+echo '{"channels":{"my-claw-app":{"devices":{"phone":{"enabled":false,"lastSeenAt":"2026-01-02"}}}}}' >"$config"
+attempt 38 debian-resume-native
+echo '{}' >"$config"
+attempt 44 debian-resume-native
+cp pending.json "$config"
+echo 501 >"$state/uid"
+attempt 44 debian-resume-native
+echo 500 >"$state/uid"
+mv "$state/ready" saved
+ln -s "$lab/saved" "$state/ready"
+attempt 44 debian-resume-native
+rm "$state/ready"
+mv "$state/prepared" prepared
+attempt 44 debian-resume-native
+mv prepared "$state/prepared"
+mv saved "$state/ready"
+cmp units units.snapshot
+cmp tls tls.snapshot
+cmp "$config" pending.json
 [[ $(wc -l <installs) == 1 && -f opt/myclaw-native/ready ]]
 echo 'changed' >>"opt/myclaw-native/build-$digest/native/run.sh"
 attempt 32 debian-resume-native
