@@ -22,6 +22,12 @@ On Debian 13 or Ubuntu 24.04 the helper inspects the actual APT timers, schedule
 
 The helper never runs a full upgrade, adds an automatic reboot or edits SSH, network policy or credentials. Subsequent unattended runs follow the distribution's schedule and allowed origins, which may include the base release. They can restart services independently of MyClaw activity. An active policy does not prove that patches were installed. A recent successful distribution stamp is reported separately, including successful runs with no eligible packages. See [Debian unattended-upgrade](https://manpages.debian.org/trixie/unattended-upgrades/unattended-upgrade.8.en.html) and [Ubuntu automatic updates](https://ubuntu.com/server/docs/how-to/software/automatic-updates/).
 
+## Native installation progress
+
+The receiver sends optional `MCSTEP1 <phase>` lines on SSH stderr. The ordered vocabulary is `verify`, `initialize`, `packages`, `download`, `start`, `https`, `updates` and `pair`. A milestone means the step has started. Retries can skip work. No elapsed time or number of events proves success. The exit code and the original stdout receipt remain authoritative.
+
+The systemd unit appends only fixed step names in the receiver's private staging directory. The receiver filters and relays them. A lost SSH connection can remove that directory without interrupting deployment. There is no progress endpoint, persistent status log or change to the pairing protocol. Clients without progress support can ignore stderr.
+
 ## Native mode on Android
 
 The native choice uses the regular Linux layout. It needs a dedicated, fresh Debian 13 or Ubuntu 24.04 x86-64 host with systemd, Python 3 and a directly assigned public IPv4. A single A record without AAAA is also supported. Plan for 4 GB RAM and 30 GB disk. The fresh probe requires 2,900 MiB available and 10 GiB free under /opt. SSH and TCP 80/443 must be reachable. No provider API, firewall rules or SSH settings are changed.

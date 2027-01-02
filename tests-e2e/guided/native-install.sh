@@ -55,7 +55,14 @@ set -eu
 [[ "$*" == '--user myclaw --guided-source' && $(umask) == 0022 ]]
 [[ "$MY_CLAW_RELEASE_URL" == https://github.com/nerasse/my-claw ]]
 [[ -f "$MYCLAW_GUIDED_APT" ]]
-if [[ -f "$lab/locked_install" ]]; then exit 41; fi
+if [[ -f "$lab/locked_install" ]]; then
+  # The client must see progress before systemd-run returns.
+  for i in {1..100}; do
+    grep -Fxq 'MCSTEP1 download' "$lab/events" && exit 41
+    command sleep 0.05
+  done
+  exit 99
+fi
 cd "$(dirname "$0")/.."
 jq -e '.channels["my-claw-app"] | .port == 18080 and .loopbackOnly and .web.trustedProxies == ["127.0.0.1"]' etc/config.json
 test -x scripts/myclaw.sh
@@ -111,6 +118,13 @@ runuser() {
 }
 systemd-run() {
   [[ "$*" == *"native/run.sh apply "* ]] || return 99
+  local arg
+  for arg in "$@"; do
+    case "$arg" in MYCLAW_INSTALL_STEPS=*) export MYCLAW_INSTALL_STEPS="${arg#*=}" ;; esac
+  done
+  [[ $(command stat -c %a "$MYCLAW_INSTALL_STEPS") == 600 ]] || return 99
+  echo 'download private-data' >>"$MYCLAW_INSTALL_STEPS"
+  if [[ -f "$lab/no_progress" ]]; then unset MYCLAW_INSTALL_STEPS; fi
   echo start >>"$lab/units"
   bash native/run.sh apply "$target" --yes
 }
@@ -125,8 +139,9 @@ export -f stat useradd id getent apt-get dpkg lslocks curl sleep ss runuser syst
 export target=guided.example.org
 attempt() {
   local actual=0
-  bash receive.sh "$target" "$2" "$digest" ${option:+"$option"} <"${3:-package}" >result || actual=$?
+  bash receive.sh "$target" "$2" "$digest" ${option:+"$option"} <"${3:-package}" >result 2>events || actual=$?
   [[ $actual == "$1" ]] || { echo "Expected $1 but got $actual"; exit 1; }
+  if grep -Eq 'private-data|0123ABCD|CARE1' events; then exit 1; fi
   if [[ $actual == 0 ]]; then
     local expected="https://$target/pair#0123ABCD"
     if [[ ${option:-} == care && -z ${care_exit:-} ]]; then expected+=$'\nCARE1 ok ok ok ok no busy unknown'; fi
@@ -136,7 +151,13 @@ attempt() {
   fi
   [[ -z $(find opt -maxdepth 1 -name '.myclaw-upload-*' -print -quit) ]]
 }
+expect_steps() {
+  local actual
+  actual=$(sed -n 's/^MCSTEP1 //p' events | paste -sd ' ' -)
+  [[ $actual == "$*" ]] || { echo "Expected steps [$*], got [$actual]"; exit 1; }
+}
 attempt 32 debian-fresh-native partial
+expect_steps verify
 option=unknown attempt 31 debian-fresh-native
 attempt 31 debian-fresh-install
 attempt 31 ubuntu-fresh-native
@@ -144,6 +165,7 @@ touch fail_plan
 attempt 39 debian-fresh-native
 rm fail_plan
 boot_status=40 attempt 40 debian-fresh-native
+expect_steps verify initialize
 boot_status=43 attempt 43 debian-fresh-native
 touch drift
 attempt 39 debian-fresh-native
@@ -151,6 +173,7 @@ rm drift fail_plan
 [[ ! -e opt/myclaw-native ]]
 touch broken
 attempt 42 debian-fresh-native
+expect_steps verify initialize packages
 [[ ! -e home/myclaw && ! -e packages ]]
 rm broken
 mkdir home/myclaw
@@ -158,6 +181,7 @@ attempt 44 debian-resume-native
 rmdir home/myclaw
 touch locked_install
 attempt 41 debian-resume-native
+expect_steps verify initialize packages download
 rm locked_install
 state=opt/myclaw-native
 touch before_env
@@ -188,6 +212,7 @@ rm locked
 cp packages snapshot
 touch fail_tls
 attempt 36 debian-resume-native
+expect_steps verify initialize start https
 [[ -f opt/myclaw-native/prepared && ! -f opt/myclaw-native/ready ]]
 [[ $(command stat -c %a home/myclaw) == 700 ]]
 rm fail_tls
@@ -198,9 +223,16 @@ attempt 35 debian-resume-native
 rm exposed
 option=care care_exit=45 attempt 45 debian-resume-native
 option=care care_exit=46 attempt 46 debian-resume-native
+expect_steps verify start https updates
 option=care care_exit=1 attempt 0 debian-resume-native
 option=care attempt 0 debian-resume-native
+expect_steps verify start https updates pair
 attempt 0 debian-resume-native
+expect_steps verify start https pair
+touch no_progress
+attempt 0 debian-resume-native
+expect_steps verify pair
+rm no_progress
 config=home/myclaw/.my-claw/config.json
 echo '{"channels":{"my-claw-app":{"devices":{"phone":{"enabled":true}}}}}' >"$config"
 boot_status=43 attempt 0 debian-resume-native

@@ -17,6 +17,14 @@ release=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$release"
 exec 9<"$state"
 flock -n 9 || exit 31
+# The receiver can disappear mid-install. Losing its progress file is harmless.
+steps=${MYCLAW_INSTALL_STEPS:-}
+unset MYCLAW_INSTALL_STEPS
+progress() {
+  if [[ "$steps" =~ ^/opt/\.myclaw-upload-[a-zA-Z0-9]{8}/steps$ && -f "$steps" && ! -L "$steps" ]]; then
+    printf '%s\n' "$1" 2>/dev/null >>"$steps" || :
+  fi
+}
 result=$(bash native/check.sh "$host" applying)
 read -r proto ok distro mode driver memory disk <<< "$result"
 [[ "$proto $ok $mode $driver" == 'EASY1 OK resume native' ]] || exit 37
@@ -51,6 +59,7 @@ print(links[0])' "$host"
 fi
 
 if [[ ! -f "$state/prepared" && ! -d "$pending" ]]; then
+  progress packages
   source native/apt.sh
   guided_dpkg_audit
   guided_apt_update
@@ -103,6 +112,7 @@ UNIT
 VNC
   # The root-only upload and private home protect secrets. The system-wide
   # Node and Chromium directories must be traversable by the service user.
+  progress download
   (cd / && umask 022 && MY_CLAW_RELEASE_URL=https://github.com/nerasse/my-claw \
     MYCLAW_GUIDED_APT="$release/native/apt.sh" \
     bash "$work/source/packaging/install.sh" --user myclaw --guided-source) || {
@@ -123,6 +133,7 @@ if [[ -d "$pending" ]]; then
   [[ ! -e "$pending" ]] || exit 44
 fi
 
+progress start
 if ! health; then
   # Once handed over, only the unprivileged user can repair or start the tree.
   as_user "$app/current/packaging/update.sh" --activate || exit 35
@@ -132,6 +143,7 @@ if ! health; then
   done
   health || exit 35
 fi
+progress https
 bash native/https.sh apply "$host" || {
   code=$?
   case "$code" in 33|41|42) exit "$code" ;; *) exit 36 ;; esac
