@@ -27,7 +27,7 @@ test('same CLI and mobile bytes, fixed metadata and only reviewed source files',
   const items = exec('tar', ['-tzf', '-'], data).toString().trim().split(/\r?\n/);
   const scripts = ['install.sh', 'install.py', 'stack.py', 'transfer.py', 'manage.py', 'https.sh', 'https/proxy.sh',
     'https/nginx.conf', 'https/renew.sh', 'check.sh', 'receive.sh', 'run.sh', 'images.sh',
-    'native/receive.sh', 'native/https.sh', 'native/run.sh'];
+    'native/receive.sh', 'native/https.sh', 'native/run.sh', 'native/apt.sh', 'native/cloud-init.py'];
   for (const name of scripts) {
     const committed = exec('git', ['show', 'HEAD:packaging/guided/' + name]);
     assert.ok(file(name).equals(committed), name);
@@ -71,6 +71,14 @@ test('receiver authenticates bytes before extraction, and pairing stays out of t
 test('receiver retries reuse verified files and leave no partial upload', t => {
   if (process.platform !== 'linux') return t.skip('Requires Linux filesystem semantics');
   exec(bash, ['--noprofile', '--norc', 'tests-e2e/guided/receiver.sh']);
+});
+
+test('native first boot only accepts terminal cloud-init status', () => {
+  assert.equal(exec(python, ['-I', '-B', 'tests-e2e/guided/native-cloud-init.py']).length, 0);
+});
+
+test('native package contention and dpkg failures are distinct', () => {
+  exec(bash, ['--noprofile', '--norc', 'tests-e2e/guided/native-apt.sh']);
 });
 
 test('native installs resume after HTTPS failure without repeating setup or exposing the browser', t => {

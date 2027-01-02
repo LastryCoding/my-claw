@@ -14,6 +14,25 @@ The native choice uses the regular Linux layout. It needs a dedicated, fresh Deb
 4. The channel listens on 127.0.0.1:18080. The browser and desktop stay local. The distribution nginx service uses the same proxy template as Docker, with a private challenge directory. TCP 80 serves the ACME challenge and TCP 443 serves HTTPS and WSS. Certbot uses a dedicated Python environment and a system timer every six hours, including for [short-lived IP certificates](https://letsencrypt.org/2026/03/11/shorter-certs-certbot/). The installer tests the trusted connection and expects anonymous health to return 401 before requesting a one-use invitation through the standard CLI.
 5. After interruption, wait for the transient job to finish, then use the same address, fingerprint and native mode. The receiver checks the cached bundle under `/opt/myclaw-native`. A prepared tree is activated as its service user without another root installation. HTTPS state lives under `/etc/myclaw-native-https`. A connected device must invite other devices. Foreign or altered state may require manual recovery. This is checkpointed setup, not an OS snapshot or a complete rollback.
 
+Before an initial deployment or unfinished installation the SSH receiver waits up to 15 minutes for
+`cloud-init status --wait --format json`, then checks the approved plan again. Absent or disabled
+cloud-init and completed boots with recoverable warnings are supported. A ready installation does
+not rerun this first-boot gate. The deployment itself still has a 40-minute systemd deadline.
+One known image requests an SSH reload during `bootcmd` before the daemon starts. Setup accepts
+that specific exit 1 only when the root-private boot configuration matches all three provider
+commands, every stage finished, no other error occurred, SSH started after the failed stage,
+the service is active and `sshd -t` succeeds. It never runs the boot commands or edits SSH.
+The historical cloud-init error stays visible. Other failed boots still stop deployment.
+Package operations retry lock contention for up to 180 seconds per command. They never delete locks,
+force through an interrupted transaction or reset cloud-init. A disconnected phone can retry.
+
+| Native exit | Next action |
+|---|---|
+| 40 | Boot is still running or its status is unknown. Wait and check again. |
+| 41 | Another package transaction is busy. Wait and check again. |
+| 42 | Package state needs attention. Have an administrator inspect `dpkg --audit`. |
+| 43 | The provider's provisioning failed. Check `cloud-init status --long` privately with the provider before retrying. |
+
 Native mode does not include Docker-specific protection, automatic OS patching, backups, privileged administration tools or removal of host changes. Do not apply the Compose maintenance or removal instructions below to it. Rebuilding the disposable host discards all its data.
 
 For a local smoke test, mount the built archive read-only as `/input/my-claw-guided.tar.gz` and `tests-e2e/guided/native-engine.sh` as a read-only script in a disposable Linux engine image with the matching `/app/node_modules`, jq and Bun. Run the script as a non-root user with `--network none`. It checks the real loopback socket, CLI, first pairing, replay rejection and authenticated chat handshake. It does not install system packages or contact a certificate authority.

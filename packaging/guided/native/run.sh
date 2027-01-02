@@ -63,6 +63,10 @@ print(links[0])' "$host"
 fi
 
 if [[ ! -f "$state/prepared" ]]; then
+  source native/apt.sh
+  guided_dpkg_audit
+  guided_apt_update
+  guided_apt_install ca-certificates curl procps iproute2 jq git ripgrep
   if ! getent passwd myclaw >/dev/null; then
     [[ ! -e "$state/uid" && ! -e "$home" && ! -L "$home" ]] || exit 37
     useradd --system --create-home --user-group --home-dir "$home" --shell /bin/bash myclaw || exit 33
@@ -70,10 +74,6 @@ if [[ ! -f "$state/prepared" ]]; then
   account
   chmod 700 "$home"
   printf '%s\n' "$uid" >"$state/uid"
-  (umask 022
-   apt-get -o DPkg::Lock::Timeout=180 update -qq &&
-   apt-get --no-remove -o DPkg::Lock::Timeout=180 install -y --no-install-recommends \
-     ca-certificates curl procps iproute2 jq git ripgrep) || exit 33
 
   # Use a private throwaway release tree. A retry never runs code from the
   # service user's installed copy as root or mutates the uploaded bundle.
@@ -109,7 +109,11 @@ VNC
   # The root-only upload and private home protect secrets. The system-wide
   # Node and Chromium directories must be traversable by the service user.
   (cd / && umask 022 && MY_CLAW_RELEASE_URL=https://github.com/nerasse/my-claw \
-    bash "$work/packaging/install.sh" --user myclaw --guided-source) || exit 34
+    MYCLAW_GUIDED_APT="$release/native/apt.sh" \
+    bash "$work/packaging/install.sh" --user myclaw --guided-source) || {
+      code=$?
+      case "$code" in 33|41|42) exit "$code" ;; *) exit 34 ;; esac
+    }
   as_user node --version >/dev/null && as_user chromium --version >/dev/null &&
     as_user "$home/.bun/bin/bun" --version >/dev/null || exit 34
   touch "$state/prepared"
@@ -126,5 +130,8 @@ if ! health; then
   done
   health || exit 35
 fi
-bash native/https.sh apply "$host" || exit 36
+bash native/https.sh apply "$host" || {
+  code=$?
+  case "$code" in 33|41|42) exit "$code" ;; *) exit 36 ;; esac
+}
 touch "$state/ready"

@@ -55,7 +55,7 @@ mode=fresh
 if [[ ${2:-} == native ]]; then
   # The unprivileged services have to traverse /opt to reach the release.
   [[ $(stat -c '%u:%a' /opt) == 0:755 ]] || deny NATIVE
-  for cmd in runuser useradd getent loginctl cmp; do command -v "$cmd" >/dev/null || deny PLATFORM; done
+  for cmd in runuser useradd getent loginctl cmp dpkg lslocks; do command -v "$cmd" >/dev/null || deny PLATFORM; done
   for path in /opt/myclaw-easy /opt/myclaw-easy-tools /opt/myclaw-easy-https /var/lib/myclaw-guided \
       /etc/my-claw /var/lib/docker /run/docker.sock /etc/docker; do
     if exists "$path"; then deny NATIVE; fi

@@ -96,9 +96,23 @@ EDGE_TTS_VERSION="7.2.8"
 # belongs to the service user: /usr/bin/chromium must not point at a file the agent can rewrite.
 CFT_DIR="/opt/my-claw-chromium"
 
+if [ "$GUIDED_SOURCE" = 1 ]; then
+  # Only load the helper from a verified release inside the receiver's private tree.
+  command -v apt-get >/dev/null 2>&1 || exit 33
+  [[ ${MYCLAW_GUIDED_APT:-} =~ ^/opt/myclaw-native/build-[0-9a-f]{64}/native/apt\.sh$ &&
+     $(readlink -f -- "$MYCLAW_GUIDED_APT") == "$MYCLAW_GUIDED_APT" &&
+     $(stat -c '%u:%a' /opt/myclaw-native) == 0:700 &&
+     $(stat -c '%u:%a' "${MYCLAW_GUIDED_APT%/native/apt.sh}") == 0:700 &&
+     $(stat -c '%u:%a' "${MYCLAW_GUIDED_APT%/apt.sh}") =~ ^0:7[05][05]$ &&
+     -f "$MYCLAW_GUIDED_APT" && $(stat -c '%u:%a' "$MYCLAW_GUIDED_APT") =~ ^0:[67][045][045]$ ]] || exit 33
+  # shellcheck disable=SC1090
+  source "$MYCLAW_GUIDED_APT"
+fi
+
 if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
+  # The guided bootstrap just refreshed the package lists.
+  if [ "$GUIDED_SOURCE" = 0 ]; then apt-get update -qq; fi
   # novnc: the pages under /usr/share/novnc the noVNC unit serves. xdotool: unsticks a native dialog
   # on the browser's display. python3-venv: edge-tts and, when asked for, the local engines.
   APT_PACKAGES="jq curl ca-certificates unzip xz-utils procps ffmpeg xvfb x11vnc novnc websockify xdotool dbus-user-session python3 python3-venv fonts-liberation fonts-noto-color-emoji"
@@ -108,8 +122,13 @@ if command -v apt-get >/dev/null 2>&1; then
   if [[ "$chromium_policy" == *"Candidate: "[0-9]* ]]; then
     APT_PACKAGES="${APT_PACKAGES} chromium"
   fi
-  # shellcheck disable=SC2086
-  apt-get install -y -qq --no-install-recommends $APT_PACKAGES
+  if [ "$GUIDED_SOURCE" = 1 ]; then
+    # shellcheck disable=SC2086
+    guided_apt_install $APT_PACKAGES
+  else
+    # shellcheck disable=SC2086
+    apt-get install -y -qq --no-install-recommends $APT_PACKAGES
+  fi
 elif command -v pacman >/dev/null 2>&1; then
   pacman -S --needed --noconfirm jq curl unzip xz ffmpeg chromium xorg-server-xvfb x11vnc novnc python-websockify xdotool python
 elif command -v dnf >/dev/null 2>&1; then
@@ -173,7 +192,13 @@ fi
 # sidecar's playwright-core was built against, with the libraries it needs.
 if ! command -v chromium >/dev/null 2>&1; then
   echo "No Chromium package here: installing Chrome for Testing in ${CFT_DIR}..."
-  PLAYWRIGHT_BROWSERS_PATH="$CFT_DIR" "$NODE_BIN" "${PROJECT_DIR}/node_modules/playwright-core/cli.js" install --with-deps chromium
+  playwright="${PROJECT_DIR}/node_modules/playwright-core/cli.js"
+  deps=(--with-deps)
+  if [ "$GUIDED_SOURCE" = 1 ]; then
+    guided_chromium_deps "$NODE_BIN" "$playwright"
+    deps=()
+  fi
+  PLAYWRIGHT_BROWSERS_PATH="$CFT_DIR" "$NODE_BIN" "$playwright" install "${deps[@]}" chromium
   chrome="$(ls -1d "${CFT_DIR}"/chromium-[0-9]*/chrome-linux*/chrome 2>/dev/null | sort -V | tail -1)"
   [ -n "$chrome" ] || { echo "Error: Chrome for Testing did not install"; exit 1; }
   ln -sfn "$chrome" /usr/bin/chromium

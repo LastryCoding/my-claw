@@ -174,7 +174,9 @@ write_unit "$units/$renew.service" renew_unit
 write_unit "$units/$renew.timer" timer_unit
 systemctl daemon-reload
 if [[ ! -x "$client/certbot" ]]; then
-  (umask 022 && DEBIAN_FRONTEND=noninteractive apt-get --no-remove -o DPkg::Lock::Timeout=180 install -y --no-install-recommends nginx python3-venv)
+  source "$(dirname "${BASH_SOURCE[0]}")/apt.sh"
+  guided_dpkg_audit
+  guided_apt_install nginx python3-venv
   python3 -I -m venv "$state/client"
   PIP_CONFIG_FILE=/dev/null "$client/python" -I -m pip --isolated install --disable-pip-version-check --no-cache-dir \
     --only-binary=:all: --index-url https://pypi.org/simple certbot==5.12.1 acme==5.12.1

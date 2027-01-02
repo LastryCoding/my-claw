@@ -13,6 +13,15 @@ chmod 755 opt
 sed -e 's|/opt|'"$lab"'/opt|g' -e 's|/home/myclaw|'"$lab"'/home/myclaw|g' \
     -e 's/\$EUID/0/g' -e 's|^  cd /$|  cd "$lab"|' "$base/run.sh" > tree/native/run.sh
 sed -e 's|/opt|'"$lab"'/opt|g' -e 's/\$EUID/0/g' "$base/receive.sh" >receive.sh
+cp "$base/apt.sh" tree/native/
+cat > tree/native/cloud-init.py <<'EOF'
+import os
+from pathlib import Path
+lab = Path(os.environ["lab"])
+if (lab / "drift").exists():
+    (lab / "fail_plan").touch()
+raise SystemExit(int(os.getenv("boot_status", 0)))
+EOF
 cat > tree/native/check.sh <<'EOF'
 if [[ -f "$lab/opt/myclaw-native/identity" ]]; then
   [[ $(cat "$lab/opt/myclaw-native/identity") == "native-v1 $1 debian" ]] || { echo 'EASY1 NATIVE'; exit; }
@@ -23,6 +32,7 @@ fi
 EOF
 cat > tree/native/https.sh <<'EOF'
 echo "$1" >>"$lab/tls"
+if [[ "$1" == apply && -f "$lab/locked" ]]; then exit 41; fi
 [[ "$1" != plan || ! -e "$lab/fail_plan" ]] || exit 1
 [[ "$1" != apply || ! -e "$lab/fail_tls" ]]
 EOF
@@ -32,6 +42,8 @@ cat >src/packaging/install.sh <<'EOF'
 set -eu
 [[ "$*" == '--user myclaw --guided-source' && $(umask) == 0022 ]]
 [[ "$MY_CLAW_RELEASE_URL" == https://github.com/nerasse/my-claw ]]
+[[ -f "$MYCLAW_GUIDED_APT" ]]
+if [[ -f "$lab/locked_install" ]]; then exit 41; fi
 cd "$(dirname "$0")/.."
 jq -e '.channels["my-claw-app"] | .port == 18080 and .loopbackOnly and .web.trustedProxies == ["127.0.0.1"]' etc/config.json
 test -x scripts/myclaw.sh
@@ -52,7 +64,9 @@ stat() {
 useradd() { mkdir -m 755 "$lab/home/myclaw"; }
 id() { if [[ $1 == -u ]]; then echo 500; else echo myclaw; fi; }
 getent() { [[ -d "$lab/home/myclaw" ]] && echo "myclaw:x:500:500::$lab/home/myclaw:/bin/bash"; }
-apt-get() { :; }
+apt-get() { echo apt >>"$lab/packages"; }
+dpkg() { if [[ -e "$lab/broken" ]]; then echo incomplete; fi; }
+lslocks() { :; }
 curl() { echo 401; }
 sleep() { :; }
 ss() {
@@ -77,7 +91,7 @@ systemd-run() {
   [[ "$*" == *"native/run.sh apply "* ]] || return 99
   bash native/run.sh apply "$target" --yes
 }
-export -f stat useradd id getent apt-get curl sleep ss runuser systemd-run
+export -f stat useradd id getent apt-get dpkg lslocks curl sleep ss runuser systemd-run
 export target=guided.example.org
 attempt() {
   local actual=0
@@ -96,9 +110,25 @@ attempt 31 ubuntu-fresh-native
 touch fail_plan
 attempt 39 debian-fresh-native
 rm fail_plan
+boot_status=40 attempt 40 debian-fresh-native
+boot_status=43 attempt 43 debian-fresh-native
+touch drift
+attempt 39 debian-fresh-native
+rm drift fail_plan
 [[ ! -e opt/myclaw-native ]]
+touch broken
+attempt 42 debian-fresh-native
+[[ ! -e home/myclaw && ! -e packages ]]
+rm broken
+touch locked_install
+attempt 41 debian-resume-native
+rm locked_install
+touch locked
+attempt 41 debian-resume-native
+rm locked
+cp packages snapshot
 touch fail_tls
-attempt 36 debian-fresh-native
+attempt 36 debian-resume-native
 [[ -f opt/myclaw-native/prepared && ! -f opt/myclaw-native/ready ]]
 [[ $(command stat -c %a home/myclaw) == 700 ]]
 rm fail_tls
@@ -108,7 +138,8 @@ touch exposed
 attempt 35 debian-resume-native
 rm exposed
 attempt 0 debian-resume-native
-attempt 0 debian-resume-native
+boot_status=43 attempt 0 debian-resume-native
+cmp packages snapshot
 touch paired
 attempt 38 debian-resume-native
 [[ $(wc -l <installs) == 1 && -f opt/myclaw-native/ready ]]

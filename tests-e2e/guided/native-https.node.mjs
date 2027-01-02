@@ -71,6 +71,7 @@ systemctl() {
     *) return 99 ;;
   esac
 }
+dpkg() { [[ "$*" == --audit ]]; }
 apt-get() {
   echo "apt $*" >> calls
   [[ ! -e "$state/nginx.conf" && ! -f nginx.running ]] || return 98
@@ -103,6 +104,7 @@ function fixture(t) {
   const read = name => readFileSync(path(name), 'utf8');
   for (const dir of ['native', 'https', 'units']) mkdirSync(path(dir));
   copyFileSync(join(guided, 'https/nginx.conf'), path('https/nginx.conf'));
+  writeFileSync(path('native/apt.sh'), readFileSync(join(guided, 'native/apt.sh'), 'utf8').replaceAll('\r\n', '\n'));
   assert.match(script, /^state=\/etc\/myclaw-native-https\r?$/m);
   assert.match(script, /^units=\/etc\/systemd\/system\r?$/m);
   writeFileSync(path('native/https.sh'), script.replaceAll('\r\n', '\n')
